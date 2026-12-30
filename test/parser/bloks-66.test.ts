@@ -16,6 +16,7 @@ import {
 import { parse as parseCst } from "../../src/parser/parser.js";
 import { print } from "../../src/parser/print.js";
 import { SourceFile } from "../../src/source.js";
+import { isIdContinue, isIdStart } from "../../src/unicode.js";
 
 /** Parse with bail: false and return the errors, checking the CST stays lossless. */
 function errorsOf(input: string): readonly HCLParseError[] {
@@ -376,5 +377,32 @@ describe("a byte order mark at the start of the file (item 6)", () => {
   ])("still rejects %s", (_ctx, input, at) => {
     const err = expectRejected(input);
     expect([err.line, err.column]).toEqual(at);
+  });
+});
+
+describe("identifier characters match hcl's Unicode 9.0 tables (item 7)", () => {
+  it.each([
+    ["ZWJ", "a\u200db = 1\n"],
+    ["ZWNJ", "a\u200cb = 1\n"],
+    ["a letter added in Unicode 11 (U+0560)", "a\u0560 = 1\n"],
+    ["a letter added in Unicode 10 (U+0860), at the start", "\u0860 = 1\n"],
+    ["a CJK ideograph added in Unicode 13 (U+30000)", "\u{30000} = 1\n"],
+  ])("rejects %s in an identifier", (_ctx, input) => {
+    expectRejected(input);
+  });
+
+  it("still accepts letters that Unicode 9.0 has", () => {
+    expect(parse("caf\u00e9 = 1\n\u4e2d\u6587 = 2\n_x-y\u0301 = 3\n")).toEqual({
+      "caf\u00e9": 1,
+      "\u4e2d\u6587": 2,
+      "_x-y\u0301": 3,
+    });
+  });
+
+  it("classifies ZWJ and ZWNJ as not identifier characters", () => {
+    for (const cp of [0x200c, 0x200d]) {
+      expect(isIdStart(cp)).toBe(false);
+      expect(isIdContinue(cp)).toBe(false);
+    }
   });
 });
