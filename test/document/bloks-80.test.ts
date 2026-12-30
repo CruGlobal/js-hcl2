@@ -5,7 +5,8 @@
 //
 // Every expected output below was checked with hcl v2.24.0 (the version in
 // Terraform 1.13.2): it accepts them all. `terraform fmt` leaves them as
-// they are, apart from the tab-indented case, which it turns into spaces.
+// they are, with two exceptions: it turns the tab indent into spaces, and
+// it adds the final line break to a file that ends with a block's `}`.
 import { describe, expect, it } from "vitest";
 import HCL, { isExpression, parseDocument } from "../../src/index.js";
 import type {
