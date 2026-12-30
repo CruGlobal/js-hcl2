@@ -222,6 +222,42 @@ describe("BLOKS-77: Document.set indents a multi-line value", () => {
     );
   });
 
+  it("follows the file's step in a one-line block in a 4-space file", () => {
+    // The argument's line is the block's line, so it adds nothing to it:
+    // the step comes from the rest of the file.
+    const input = "a {\n    b { x = 1 }\n}\n";
+    expect(setOut(input, ["a", "b", "x"], LIST)).toBe(
+      "a {\n    b { x = [\n" +
+        `        ${QA},\n        ${QB},\n        ${QC},\n` +
+        "    ] }\n}\n",
+    );
+  });
+
+  it("follows the file's step in a one-line block in a tab file", () => {
+    const input = "a {\n\tb { x = 1 }\n}\n";
+    expect(setOut(input, ["a", "b", "x"], LIST)).toBe(
+      "a {\n\tb { x = [\n" +
+        `\t\t${QA},\n\t\t${QB},\n\t\t${QC},\n` +
+        "\t] }\n}\n",
+    );
+    // A top-level one-line block's line has no indent to end in a tab.
+    const top = "a {\n\tx = 1\n}\nb { y = 1 }\n";
+    expect(setOut(top, ["b", "y"], LIST)).toBe(
+      "a {\n\tx = 1\n}\nb { y = [\n" +
+        `\t${QA},\n\t${QB},\n\t${QC},\n` +
+        "] }\n",
+    );
+  });
+
+  it("finds the step in a nested block when a top-level body is not indented", () => {
+    const input = "a {\nb {\n    x = 1\n}\n}\nc { y = 1 }\n";
+    expect(setOut(input, ["c", "y"], LIST)).toBe(
+      "a {\nb {\n    x = 1\n}\n}\nc { y = [\n" +
+        `    ${QA},\n    ${QB},\n    ${QC},\n` +
+        "] }\n",
+    );
+  });
+
   it("indents a list inserted into an empty nested block", () => {
     const input = "a {\n  b {}\n}\n";
     expect(setOut(input, ["a", "b", "y"], LIST)).toBe(
