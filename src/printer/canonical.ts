@@ -33,8 +33,10 @@
  * A body can only hold bare names, so a root key that is not an
  * identifier is a TypeError.
  *
- * Inside a tuple or object literal, more text can follow a value on its
- * line, so an Expression's same-line comment is trimmed there. In a
+ * An Expression is printed from its first token on, so trivia before
+ * it (which exprToValue can leave in `.source`) is dropped. Inside a
+ * tuple or object literal, more text can follow a value on its line,
+ * so an Expression's same-line comment is trimmed there too. In a
  * tuple a comma follows every item, and a heredoc's closing marker must
  * end its line: strings in a tuple are always quoted, and the comma
  * after an Expression that ends in a heredoc goes on the next line.
@@ -261,14 +263,7 @@ function printExpressionWrapper(
   _depth: number,
   _opts: ResolvedStringifyOptions,
 ): string {
-  // Emit the original source verbatim. Re-indenting a multi-line
-  // Expression would mutate heredoc body content (heredoc bodies are
-  // whitespace-sensitive); preserving `.source` as-is is the only safe
-  // option, and makes the round-trip property trivially hold for any
-  // expression wrapper the parser produced. This is the text for an
-  // Expression that ends its line; see inlineExpression for one that
-  // sits inside a tuple or object literal.
-  return expr.source;
+  return lineExpression(expr).text;
 }
 
 /** Printed text, plus whether it ends with a heredoc's closing marker. */
@@ -293,13 +288,23 @@ function printAttributeValue(
 }
 
 /**
- * An Expression's text for a place where it ends its line: `.source`
- * verbatim (see printExpressionWrapper).
+ * An Expression's text for a place where it ends its line (a body
+ * attribute, or the whole value given to Document.set): `.source` from
+ * its first token on. Re-indenting a multi-line Expression would
+ * mutate heredoc body content (heredoc bodies are whitespace-
+ * sensitive), so the rest is kept verbatim, same-line comment
+ * included, and the round trip holds for any Expression the parser
+ * produced. Trivia before the first token is dropped: `parse` never
+ * puts any there, but `exprToValue` on a node that starts its own line
+ * does (`"\n  # lead\n  var.a"`), and after `y =` it would leave
+ * nothing on the attribute's line. See inlineExpression for an
+ * Expression inside a tuple or object literal.
  */
 function lineExpression(expr: Expression): PrintedItem {
+  const span = scanExpression(expr.source);
   return {
-    text: expr.source,
-    endsWithHeredoc: scanExpression(expr.source).endsWithHeredoc,
+    text: expr.source.slice(span.start),
+    endsWithHeredoc: span.endsWithHeredoc,
   };
 }
 

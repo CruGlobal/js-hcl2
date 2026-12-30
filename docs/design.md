@@ -129,10 +129,14 @@ Design notes:
 - **Any expression that references variables, calls functions, or uses
   operators** is returned as an `Expression` object. Callers can inspect
   `.source` for display, or `.ast` for structural manipulation.
-  `.source` runs from the expression's first token to the end of its
-  last token's trailing trivia, so it keeps a same-line comment:
-  `parse("a = [x] # note\n").a.source` is `"[x] # note"`. The printer
-  trims that comment where more text follows on the line (§8.1).
+  For a value from `parse`, `.source` runs from the expression's first
+  token to the end of its last token's trailing trivia, so it keeps a
+  same-line comment: `parse("a = [x] # note\n").a.source` is
+  `"[x] # note"`. `exprToValue` on a node inside another expression
+  can also start with the trivia before that node, such as the line
+  break and comment before a tuple item on its own line
+  (`"\n  # lead\n  var.a"`). The printer drops that leading trivia,
+  and trims the comment where more text follows on the line (§8.1).
 - **Block grouping.** HCL allows repeated blocks with the same labels
   (`resource "aws_s3_bucket" "a" {...}` and `resource "aws_s3_bucket" "b"
   {...}`). `parse` returns repeated blocks as an array:
@@ -661,12 +665,15 @@ Rules:
 ### 8.1 Expression round-trip
 
 When an `Expression` object appears in the input to `stringify`, the
-printer emits its `.source` verbatim where the expression ends its line:
-an attribute in a body, or the whole value given to `Document.set`. It
-does not re-indent multi-line expressions, since heredoc bodies are
-whitespace-sensitive. This means `stringify(parse(x))` preserves every
-user-written expression exactly, along with a same-line comment after
-an attribute's expression.
+printer emits its `.source` verbatim from its first token on where the
+expression ends its line: an attribute in a body, or the whole value
+given to `Document.set`. It does not re-indent multi-line expressions,
+since heredoc bodies are whitespace-sensitive. This means
+`stringify(parse(x))` preserves every user-written expression exactly,
+along with a same-line comment after an attribute's expression. Trivia
+before the first token is dropped: after `y =` it would leave nothing
+on the attribute's line. `parse` never puts any there, but
+`exprToValue` on an inner node can (§3.1).
 
 Inside a tuple or object literal, more text follows on the line, so the
 printer trims the trivia before the expression's first token and after
