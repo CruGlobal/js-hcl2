@@ -147,6 +147,21 @@ Design notes:
   it, with its escapes applied: `b "\u00e9" {}` nests under `é`, and
   `b "$${x}" {}` under `${x}`. `parse`, `Document.toValue()` and
   `Document.get` all use the decoded text; the CST keeps the source.
+- **Every key is an own key.** Objects in a `Value` are ordinary objects
+  (their prototype is `Object.prototype`), and every attribute name,
+  object key, block type and label in them is a plain own property,
+  even a name that objects inherit. So `__proto__ = 1` gives an own
+  `"__proto__"` key holding `1`, the same as `JSON.parse` makes for
+  `{"__proto__":1}`, and a `constructor` or `toString` block nests like
+  any other block. A parse never changes a result's prototype, and it
+  works when `Object.prototype` is frozen. Dot access on a key that is
+  absent still finds the inherited member (`v.constructor` is `Object`
+  when there is no `constructor` key), so test for a key with
+  `Object.hasOwn(v, key)`, not `key in v`. Copy a result with spread
+  (`{ ...v }`) or `structuredClone`, not `Object.assign` or a loop that
+  assigns key by key: assigning `"__proto__"` sets the copy's prototype
+  instead of adding the key. `isExpression` likewise needs `__hcl` as
+  an own key.
 
 ### 3.2 `HCL.stringify(value, options?) => string`
 
