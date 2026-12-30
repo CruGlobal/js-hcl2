@@ -119,7 +119,8 @@ export class Document {
    * Replace the value of an existing attribute, or insert a new
    * attribute at the end of the enclosing body. The attribute's
    * surrounding trivia (leading comments, same-line trailing comments)
-   * is preserved on replacement.
+   * is preserved on replacement. When the new value ends in a heredoc,
+   * a same-line comment moves onto its own line above the attribute.
    */
   set(path: string | PathSegment[], value: Value): void {
     const segs = parsePath(path);
@@ -131,12 +132,14 @@ export class Document {
     const newline = /\r?\n/.exec(this.source.text)?.[0] ?? "\n";
     const resolved = resolve(this.body, segs);
     if (resolved && resolved.node.kind === "Attribute") {
-      replaceAttributeValue(resolved.node, value);
+      const attr = resolved.node;
+      replaceAttributeValue(attr, value);
       // A heredoc's closing marker has to end its line, so a one-line
-      // block can't hold one.
-      const end = lastToken(resolved.node.expression);
-      if (resolved.parentBlock && end?.kind === TokenKind.HEREDOC_END) {
-        splitBlock(resolved.parentBlock, newline);
+      // block can't hold one, and nothing else can follow it there.
+      const end = lastToken(attr.expression);
+      if (end?.kind === TokenKind.HEREDOC_END) {
+        if (resolved.parentBlock) splitBlock(resolved.parentBlock, newline);
+        endHeredocLine(resolved.parentBody, attr, end, newline);
       }
       return;
     }
@@ -510,6 +513,49 @@ function splitBlock(block: BlockNode, newline: string): boolean {
     });
   }
   return opensOnBraceLine;
+}
+
+/**
+ * Make the heredoc that ends `attr`'s value (`end` is its closing
+ * marker) also end its line. What followed the old value on that line,
+ * a comment, moves onto a line of its own just above the attribute, at
+ * the attribute's indent: `a = 1 # c` becomes `# c` then `a = <<EOT`.
+ * Blanks there are dropped. If nothing ends the line (the attribute ends
+ * a file with no final line break), a line break is added.
+ *
+ * The moved comment becomes the leading trivia of the NEWLINE token
+ * that ends its new line, which is how the lexer reads a comment on a
+ * line of its own, so the tree matches a fresh parse of the output.
+ */
+function endHeredocLine(
+  body: BodyNode,
+  attr: AttributeNode,
+  end: Token,
+  newline: string,
+): void {
+  const parts = body.parts as unknown as (AttributeNode | BlockNode | Token)[];
+  const idx = parts.indexOf(attr);
+  const next = parts[idx + 1];
+  let rest = end.trailingTrivia;
+  mutateToken(end, { trailingTrivia: "" });
+  // A block comment that starts on this line but ends on a later one is
+  // not trailing trivia: it leads the next token, the line break or EOF.
+  if (
+    isTokenLike(next) &&
+    (next.kind === TokenKind.NEWLINE || next.kind === TokenKind.EOF)
+  ) {
+    rest += next.leadingTrivia;
+    mutateToken(next, { leadingTrivia: "" });
+  }
+  if (!isNewline(next)) parts.splice(idx + 1, 0, makeNewlineToken(newline));
+  const comment = rest.replace(/^[ \t]+|[ \t]+$/g, "");
+  if (comment) {
+    const line = makeNewlineToken(newline);
+    mutateToken(line, {
+      leadingTrivia: lineIndent(firstToken(attr)) + comment,
+    });
+    parts.splice(idx, 0, line);
+  }
 }
 
 /** One level past the block's own line: a tab if that line's indent ends in one. */
