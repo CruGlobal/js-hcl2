@@ -488,3 +488,55 @@ describe("BLOKS-79 review: trailingNewline false after a heredoc", () => {
     );
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Review: an Expression whose .source starts with trivia
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("BLOKS-79 review: an Expression whose source starts with trivia", () => {
+  /** exprToValue of each item of the tuple assigned to `x`. */
+  function rawItems(src: string): Expression[] {
+    const x = (parse(src) as Record<string, Value>)["x"];
+    if (!isExpression(x) || x.kind !== "tuple") {
+      throw new Error("expected a tuple expression");
+    }
+    return (x.ast as TupleNode).items.map((item) => {
+      const v = exprToValue(item);
+      if (!isExpression(v)) throw new Error("expected an expression");
+      return v;
+    });
+  }
+
+  const [lead, last] = rawItems("x = [\n  # lead\n  var.a,\n  var.z,\n]\n");
+
+  it("comes from exprToValue on an item that starts its own line", () => {
+    expect(lead!.source).toBe("\n  # lead\n  var.a");
+    expect(last!.source).toBe("\n  var.z");
+  });
+
+  it("drops the leading trivia on a body attribute", () => {
+    const out = stringify({ y: lead!, w: last! });
+    expect(out).toBe("y = var.a\nw = var.z\n");
+    expect(normalize(parse(out))).toEqual({
+      y: { kind: "traversal", source: "var.a" },
+      w: { kind: "traversal", source: "var.z" },
+    });
+  });
+
+  it("keeps the same-line comment after it on a body attribute", () => {
+    const [a] = rawItems("x = [\n  // lead\n  var.a # note\n  , var.z]\n");
+    expect(a!.source).toBe("\n  // lead\n  var.a # note");
+    expect(stringify({ y: a! })).toBe("y = var.a # note\n");
+  });
+
+  it("drops a leading block comment on its own line", () => {
+    const [a] = rawItems("x = [\n  /* c */\n  var.a, var.z]\n");
+    expect(stringify({ y: a! })).toBe("y = var.a\n");
+  });
+
+  it("Document.set takes it", () => {
+    const doc = parseDocument("a = 1\n");
+    doc.set(["a"], lead!);
+    expect(doc.toString()).toBe("a = var.a\n");
+  });
+});
