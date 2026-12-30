@@ -711,14 +711,17 @@ function parseObjectAfterLBrace(ctx: ExprCursor, lbrace: Token): ObjectNode {
   while (ctx.peek().kind === TokenKind.NEWLINE) {
     parts.push(ctx.consume());
   }
+  let rbrace: Token | undefined;
   while (ctx.peek().kind !== TokenKind.RBRACE && !ctx.atEnd()) {
     const before = ctx.peek();
-    const item = parseObjectItem(ctx);
-    // If parseObjectItem made no progress, bail out to avoid spinning.
-    // This happens when the parser recovered from repeated failures
-    // without consuming a token (e.g., only newlines remaining and no
-    // valid key).
-    if (ctx.peek() === before) break;
+    const key = parseExpression(ctx);
+    if (ctx.peek() === before) {
+      // No item can start here, like a comma that starts a line or a
+      // second comma (`,,`); reading the key reported it.
+      rbrace = skipToObjectClose(ctx, parts);
+      break;
+    }
+    const item = finishObjectItem(ctx, key);
     items.push(item);
     parts.push(item);
     // Separator between items, as in hclsyntax: one comma or line break,
@@ -735,16 +738,15 @@ function parseObjectAfterLBrace(ctx: ExprCursor, lbrace: Token): ObjectNode {
     }
     if (ctx.peek().kind === TokenKind.RBRACE) break;
     if (!sawSeparator) {
-      // No separator and not at closing brace — syntactic error, but we
-      // continue so the user sees all their errors at once.
       ctx.errorAtToken(
         ctx.peek(),
         `expected ',' or newline between object items, got ${ctx.peek().kind}`,
       );
+      rbrace = skipToObjectClose(ctx, parts);
       break;
     }
   }
-  const rbrace = expectOrSynth(ctx, TokenKind.RBRACE, "expected '}'");
+  rbrace ??= expectOrSynth(ctx, TokenKind.RBRACE, "expected '}'");
   parts.push(rbrace);
   return {
     kind: "Object",
@@ -754,8 +756,61 @@ function parseObjectAfterLBrace(ctx: ExprCursor, lbrace: Token): ObjectNode {
   };
 }
 
-function parseObjectItem(ctx: ExprCursor): ObjectItemNode {
-  const key = parseExpression(ctx);
+/**
+ * After an error in an object, skip to the object's closing `}`, as
+ * hclsyntax does, so the rest of the object is not read as more broken
+ * items, each with errors of its own. The skipped tokens go in `parts`,
+ * so the tree stays lossless. Brackets in them are matched; a closer
+ * that is not the object's (the `]` of `[{,]`) or the end of the file
+ * stops the skip, and the `}` is filled in with no second error. A
+ * character the lexer could not read is still reported, as Terraform
+ * reports every one.
+ */
+function skipToObjectClose(
+  ctx: ExprCursor,
+  parts: Array<Token | ObjectItemNode>,
+): Token {
+  let depth = 0;
+  for (;;) {
+    const tok = ctx.peek();
+    if (tok.kind === TokenKind.EOF) break;
+    if (depth === 0 && CLOSERS.has(tok.kind)) {
+      if (tok.kind === TokenKind.RBRACE) return ctx.consume();
+      break;
+    }
+    if (OPENERS.has(tok.kind)) depth++;
+    else if (CLOSERS.has(tok.kind)) depth--;
+    if (tok.kind === TokenKind.INVALID && tok.error !== undefined) {
+      ctx.errorAtToken(tok, tok.error);
+    }
+    parts.push(ctx.consume());
+  }
+  return syntheticToken(TokenKind.RBRACE, ctx.peek().range.start);
+}
+
+/** Tokens that open a nested part (the parser matches them up in recovery). */
+export const OPENERS: ReadonlySet<TokenKind> = new Set<TokenKind>([
+  TokenKind.LBRACE,
+  TokenKind.LBRACK,
+  TokenKind.LPAREN,
+  TokenKind.OQUOTE,
+  TokenKind.HEREDOC_BEGIN,
+  TokenKind.TEMPLATE_INTERP,
+  TokenKind.TEMPLATE_CONTROL,
+]);
+
+/** Tokens that close a nested part opened by one of OPENERS. */
+export const CLOSERS: ReadonlySet<TokenKind> = new Set<TokenKind>([
+  TokenKind.RBRACE,
+  TokenKind.RBRACK,
+  TokenKind.RPAREN,
+  TokenKind.CQUOTE,
+  TokenKind.HEREDOC_END,
+  TokenKind.TEMPLATE_SEQ_END,
+]);
+
+/** The rest of an object item after its key: `=` or `:`, then the value. */
+function finishObjectItem(ctx: ExprCursor, key: ExprNode): ObjectItemNode {
   const sepTok = ctx.peek();
   let separatorToken: Token;
   if (sepTok.kind === TokenKind.ASSIGN || sepTok.kind === TokenKind.COLON) {

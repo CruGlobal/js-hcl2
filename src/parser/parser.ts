@@ -32,7 +32,11 @@ import type {
   LabelInfo,
   Node,
 } from "./nodes.js";
-import { parseExpression as parseExpressionNode } from "./expr.js";
+import {
+  CLOSERS,
+  OPENERS,
+  parseExpression as parseExpressionNode,
+} from "./expr.js";
 import { unescapeTemplateLiteral } from "../value.js";
 
 export interface ParserOptions {
@@ -74,25 +78,6 @@ export function parseExpr(
   const expr = parser.parseOneExpression();
   return { expr, errors: parser.getErrors() };
 }
-
-const OPENERS = new Set<TokenKind>([
-  TokenKind.LBRACE,
-  TokenKind.LBRACK,
-  TokenKind.LPAREN,
-  TokenKind.OQUOTE,
-  TokenKind.HEREDOC_BEGIN,
-  TokenKind.TEMPLATE_INTERP,
-  TokenKind.TEMPLATE_CONTROL,
-]);
-
-const CLOSERS = new Set<TokenKind>([
-  TokenKind.RBRACE,
-  TokenKind.RBRACK,
-  TokenKind.RPAREN,
-  TokenKind.CQUOTE,
-  TokenKind.HEREDOC_END,
-  TokenKind.TEMPLATE_SEQ_END,
-]);
 
 export class Parser {
   readonly source: SourceFile;
