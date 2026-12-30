@@ -483,6 +483,85 @@ describe("a byte order mark at the start of the file (item 6)", () => {
   });
 });
 
+describe("Document edits keep a byte order mark at the start (item 6)", () => {
+  type Doc = ReturnType<typeof parseDocument>;
+  const HEREDOC = "x\ny\nz\nw\n";
+  const edits: Array<[string, string, (d: Doc) => void]> = [
+    ["delete the first argument", "a = 1\nb = 2\n", (d) => d.delete("a")],
+    ["delete the only argument", "a = 1\n", (d) => d.delete("a")],
+    [
+      "delete the first block",
+      "x {\n  y = 1\n}\nb = 2\n",
+      (d) => d.delete("x"),
+    ],
+    ["delete after a comment", "# c\na = 1\nb = 2\n", (d) => d.delete("a")],
+    ["delete the second argument", "a = 1\nb = 2\n", (d) => d.delete("b")],
+    [
+      "delete from a one-line block",
+      "x { y = 1 }\n",
+      (d) => d.delete(["x", "y"]),
+    ],
+    ["set the first argument", "a = 1\nb = 2\n", (d) => d.set("a", 5)],
+    ["add an argument", "a = 1\n", (d) => d.set("c", 5)],
+    ["add one to a block", "x {\n  y = 1\n}\n", (d) => d.set(["x", "z"], 5)],
+    ["add one to an empty file", "", (d) => d.set("c", 5)],
+    ["add one after a line break", "\n", (d) => d.set("c", 5)],
+    ["add one after a space", " ", (d) => d.set("c", 5)],
+    ["add one after a comment", "# c", (d) => d.set("c", 5)],
+    ["add one after a comment line", "# c\n", (d) => d.set("c", 5)],
+    ["add one after a block comment", "/* c */", (d) => d.set("c", 5)],
+    ["add one with no final line break", "a = 1", (d) => d.set("c", 5)],
+    ["add one with CRLF", "a = 1\r\n", (d) => d.set("c", 5)],
+    [
+      "delete, then add",
+      "a = 1\n",
+      (d) => {
+        d.delete("a");
+        d.set("c", 5);
+      },
+    ],
+    ["set an object", "a = 1\n", (d) => d.set("a", { b: 1 })],
+    ["set a heredoc", "a = 1\n", (d) => d.set("a", HEREDOC)],
+    [
+      "set a heredoc before a comment",
+      "a = 1 # c\n",
+      (d) => d.set("a", HEREDOC),
+    ],
+  ];
+
+  it.each(edits)(
+    "%s: same as without it, with it in front",
+    (_ctx, text, edit) => {
+      const withBom = parseDocument(`\ufeff${text}`);
+      expect(withBom.toString()).toBe(`\ufeff${text}`);
+      expect(withBom.toValue()).toEqual(parse(`\ufeff${text}`));
+      const plain = parseDocument(text);
+      edit(withBom);
+      edit(plain);
+      expect(withBom.toString()).toBe(`\ufeff${plain.toString()}`);
+    },
+  );
+
+  it("keeps the BOM when the first argument is deleted", () => {
+    const doc = parseDocument("\ufeffa = 1\nb = 2\n");
+    doc.delete("a");
+    expect(doc.toString()).toBe("\ufeffb = 2\n");
+    expect(parse(doc.toString())).toEqual({ b: 2 });
+  });
+
+  it.each(["\ufeff", "\ufeff ", "\ufeff# c", "\ufeff/* c */"])(
+    "writes an argument added to %j after the BOM, where it still parses",
+    (text) => {
+      const doc = parseDocument(text);
+      doc.set("c", 5);
+      const out = doc.toString();
+      expect(out.startsWith("\ufeff")).toBe(true);
+      expect(out.indexOf("\ufeff", 1)).toBe(-1);
+      expect(parse(out)).toEqual({ c: 5 });
+    },
+  );
+});
+
 describe("identifier characters match hcl's Unicode 9.0 tables (item 7)", () => {
   it.each([
     ["ZWJ", "a\u200db = 1\n"],
