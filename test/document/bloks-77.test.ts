@@ -258,6 +258,34 @@ describe("BLOKS-77: Document.set indents a multi-line value", () => {
     );
   });
 
+  it("indents from where a block comment before the argument starts", () => {
+    // The comment ends on the argument's line, but the line it starts on
+    // sets the indent, as in terraform fmt.
+    expect(setOut("/* c\n   d */ x = 1\n", ["x"], LIST)).toBe(
+      `/* c\n   d */ x = [\n  ${QA},\n  ${QB},\n  ${QC},\n]\n`,
+    );
+    expect(setOut("a {\n  /* c\n*/ x = 1\n}\n", ["a", "x"], LIST)).toBe(
+      "a {\n  /* c\n*/ x = [\n" +
+        `    ${QA},\n    ${QB},\n    ${QC},\n` +
+        "  ]\n}\n",
+    );
+  });
+
+  it("takes a block's indent from where a comment before it starts", () => {
+    const input = "a {\n  /* c\n   d */ b {\n    x = 1\n  }\n}\n";
+    expect(setOut(input, ["a", "b", "x"], LIST)).toBe(
+      "a {\n  /* c\n   d */ b {\n    x = [\n" +
+        `      ${QA},\n      ${QB},\n      ${QC},\n` +
+        "    ]\n  }\n}\n",
+    );
+    const top = "/* c\n   d */ a {\n    x = 1\n}\ny = 1\n";
+    expect(setOut(top, ["y"], LIST)).toBe(
+      "/* c\n   d */ a {\n    x = 1\n}\ny = [\n" +
+        `    ${QA},\n    ${QB},\n    ${QC},\n` +
+        "]\n",
+    );
+  });
+
   it("indents a list inserted into an empty nested block", () => {
     const input = "a {\n  b {}\n}\n";
     expect(setOut(input, ["a", "b", "y"], LIST)).toBe(
