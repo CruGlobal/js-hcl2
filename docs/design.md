@@ -341,7 +341,10 @@ tokens, and the parser requires one after every statement (§6.1).
 A byte order mark (U+FEFF) at the very start of the file is trivia: it
 goes in the first token's leading trivia, so it round-trips, and columns
 on the first line do not count it, as in Terraform, which drops it before
-scanning. Anywhere else it is an invalid character.
+scanning. Anywhere else it is an invalid character. `Document` takes it
+out of the first token's trivia when it is built and puts it back in
+front in `toString`, so edits that move that trivia (deleting the first
+argument, adding one to an empty file) keep it first.
 
 Only LF and CRLF are line breaks, as in HCL's scanner. A CR on its own is
 an `INVALID` token ("invalid character") outside strings and comments;
@@ -409,7 +412,9 @@ Block      := IDENT (StringLit | IDENT)* "{" (NEWLINE Body)? "}" (NEWLINE | EOF)
 If a block's labels are not followed by `{`, the parser reports
 Terraform's "invalid block definition" and, as hclsyntax does, skips the
 rest of the line, so the lines after it are not read into the broken
-block (`b "x" = 1` is an argument written as a block).
+block (`b "x" = 1` is an argument written as a block). If the `{` is on
+a later line, the braces and what they hold are skipped too, so the `{`
+is not reported a second time.
 
 The parser enforces the line breaks, with Terraform's errors: "missing
 newline after argument" (or "unexpected comma after argument") and
@@ -477,7 +482,11 @@ or line break, then any number of blank lines. So a trailing comma is
 fine, but a second comma (`{ a = 1,, b = 2 }`) or a comma that starts a
 line is not; the parser reads it as the start of the next item and
 reports "expected expression". Tuples and call arguments take line
-breaks as white space, so a comma may start a line there.
+breaks as white space, so a comma may start a line there. After an item
+that cannot start, or a missing separator, the parser skips to the
+object's `}`, as hclsyntax does, so the rest of the object is not read
+as more broken items: one error, as in Terraform. The skipped tokens stay
+in the CST.
 
 An identifier followed by `(` or `::` always starts a call, even a
 keyword (`true(1)` is a call named `true`, as in HCL). The `::` form is a
