@@ -558,12 +558,14 @@ By construction, `print(parseDocument(s).root) === s`.
   (same-line comments).
 - A heredoc's closing marker has to end its line (`<<EOT # c` is not
   valid HCL either: the opener must be followed by a line break). So when
-  the new value ends in a heredoc, a same-line comment moves onto its own
-  line just above the attribute, at its indent (`a = 1 # c` becomes
-  `# c`, then `a = <<EOT`). From then on it is an ordinary comment line,
-  the same as if the file had been written that way. Blanks after the old
-  value are dropped, and an attribute that ends a file with no final line
-  break gets one. These line breaks follow the same CRLF rule as an
+  the new value ends in a heredoc, a comment that followed the old value
+  on its line (a block comment that runs onto later lines too) moves onto
+  its own line just above the attribute, at its indent (`a = 1 # c`
+  becomes `# c`, then `a = <<EOT`). From then on it is an ordinary
+  comment line, the same as if the file had been written that way: a
+  later `delete` of the attribute leaves it in place. Blanks after the
+  old value are dropped, and an attribute that ends a file with no final
+  line break gets one. These line breaks follow the same CRLF rule as an
   insert, below.
 - If `path` does not exist, insert a new `AttributeNode` at the end of the
   enclosing body, with indentation matching the body's first existing
