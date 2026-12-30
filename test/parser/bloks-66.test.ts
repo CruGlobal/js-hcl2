@@ -386,18 +386,46 @@ describe("a block header with '=' after its labels (item 5)", () => {
       [1, 7],
       /quoted string block label/,
     ],
+    [
+      "a blank line before '{'",
+      'b "x"\n\n{\n}\nc = 2\n',
+      [1, 6],
+      /starting on the same line/,
+    ],
+    [
+      "two labels, then '{' on the next line",
+      'b "x" y\n{\n  a = 1\n}\nc = 2\n',
+      [1, 8],
+      /starting on the same line/,
+    ],
+    [
+      "a one-line body on the next line",
+      'b "x"\n{ a = 1 }\nc = 2\n',
+      [1, 6],
+      /starting on the same line/,
+    ],
+    [
+      "a line break before '{' inside a block",
+      'x {\n  b "x"\n  {\n  }\n  c = 2\n}\nd = 3\n',
+      [2, 8],
+      /starting on the same line/,
+    ],
   ])("reports %s once, where Terraform does", (_ctx, input, at, message) => {
     const errors = errorsOf(input);
+    expect(errors).toHaveLength(1);
     expect(errors[0]!.message).toMatch(message);
     expect([errors[0]!.line, errors[0]!.column]).toEqual(at);
     expect(errors[0]!.message).toMatch(/^invalid block definition/);
   });
 
-  it("parses the arguments after a broken block header", () => {
-    const result = parseCst(new SourceFile('b "x" 1 {\n  a = 1\n}\nc = 2\n'), {
-      bail: false,
-    });
+  it.each([
+    'b "x" 1 {\n  a = 1\n}\nc = 2\n',
+    'b "x"\n{\n  a = 1\n}\nc = 2\n',
+    'b "x"\n\n{\n}\nc = 2\n',
+  ])("parses the arguments after a broken block header: %j", (input) => {
+    const result = parseCst(new SourceFile(input), { bail: false });
     expect(result.body.attributes.map((a) => a.name)).toEqual(["c"]);
+    expect(result.body.blocks).toEqual([]);
   });
 });
 
