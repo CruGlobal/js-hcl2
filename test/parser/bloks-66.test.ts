@@ -662,3 +662,26 @@ describe("identifier characters match hcl's Unicode 9.0 tables (item 7)", () => 
     }
   });
 });
+
+describe("long lines lex in linear time", () => {
+  it.each([
+    ["a run of dots", "a = x" + ".".repeat(100_000) + "\n"],
+    ["a long tuple", "a = [" + "1,".repeat(50_000) + "]\n"],
+  ])("lexes %s on one line quickly", (_ctx, input) => {
+    const t0 = performance.now();
+    lex(new SourceFile(input));
+    expect(performance.now() - t0).toBeLessThan(2000);
+  });
+
+  it("gives the same positions in any order of calls", () => {
+    const text = '\ufeffa = "😀x"\r\nb = [1,\u{1F600}, 2]\rc\n😀😀 = 3\n';
+    const offsets = Array.from({ length: text.length + 1 }, (_, i) => i);
+    const fresh = offsets.map((o) => new SourceFile(text).positionOf(o));
+    const shared = new SourceFile(text);
+    expect(offsets.map((o) => shared.positionOf(o))).toEqual(fresh);
+    const order = [...offsets]
+      .reverse()
+      .concat(offsets.filter((o) => o % 3 === 0));
+    for (const o of order) expect(shared.positionOf(o)).toEqual(fresh[o]);
+  });
+});
