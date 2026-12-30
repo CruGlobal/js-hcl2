@@ -138,6 +138,33 @@ describe("BLOKS-80: heredoc replacing a value that has a same-line comment", () 
       path: ["a", "b", "x"],
       expected: `a {\n  b {\n    /* m */\n    x = ${H}\n  }\n}\n`,
     },
+    // In a one-line block, a block comment that runs onto a later line
+    // leads the `}`, not a line break. It moves above all the same, and
+    // `}` goes on its own line at the block's indent.
+    {
+      name: "one-line block with a block comment that ends on a later line",
+      input: "b { a = 1 /* x\ny */ }\n",
+      path: ["b", "a"],
+      expected: `b {\n  /* x\ny */\n  a = ${H}\n}\n`,
+    },
+    {
+      name: "same, with a same-line comment before it",
+      input: "b { a = 1 /* m */ /* x\ny */ }\n",
+      path: ["b", "a"],
+      expected: `b {\n  /* m */ /* x\ny */\n  a = ${H}\n}\n`,
+    },
+    {
+      name: "same, nested, in a file with no final line break",
+      input: "a {\n  b { x = 1 /* p\nq */ }\n}",
+      path: ["a", "b", "x"],
+      expected: `a {\n  b {\n    /* p\nq */\n    x = ${H}\n  }\n}`,
+    },
+    {
+      name: "same, in a one-line block that ends the file",
+      input: "b { a = 1 /* x\ny */ }",
+      path: ["b", "a"],
+      expected: `b {\n  /* x\ny */\n  a = ${H}\n}`,
+    },
     {
       name: "comment is the last thing in a file with no final line break",
       input: "a = 1 # c",
@@ -167,6 +194,12 @@ describe("BLOKS-80: heredoc replacing a value that has a same-line comment", () 
       input: "b { a = 1 /* m */ }\r\n",
       path: ["b", "a"],
       expected: `b {\r\n  /* m */\r\n  a = ${H}\r\n}\r\n`,
+    },
+    {
+      name: "CRLF one-line block with a block comment that ends on a later line",
+      input: "b { a = 1 /* x\r\ny */ }\r\n",
+      path: ["b", "a"],
+      expected: `b {\r\n  /* x\r\ny */\r\n  a = ${H}\r\n}\r\n`,
     },
     {
       name: "CRLF file, comment last with no final line break",
