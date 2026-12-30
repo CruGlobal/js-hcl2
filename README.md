@@ -122,6 +122,10 @@ if (isExpression(expr)) {
 }
 ```
 
+Every key in the result is an own key, even names like `__proto__` or
+`constructor`, as in `JSON.parse` output. Copy a result with spread or
+`structuredClone`, not `Object.assign`.
+
 ### Emitting HCL from a plain JS value
 
 ```ts

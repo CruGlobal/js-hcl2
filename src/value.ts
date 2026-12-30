@@ -20,6 +20,10 @@
  * path (including all labels), the leaf is collected into an array.
  * This is lossy for repeated *label-less* blocks — noted in the
  * design-doc risks section.
+ *
+ * Every key is an own key (docs/design.md §3.1), read with `getOwn`
+ * and written with `setOwn`, so names that plain objects inherit, like
+ * `__proto__`, `constructor` and `toString`, are keys like any other.
  */
 
 import type {
@@ -79,7 +83,7 @@ export type Value =
 
 /** Convert a BodyNode into a plain-JS object Value. */
 export function toValue(body: BodyNode): { [key: string]: Value } {
-  const result: { [key: string]: Value } = {};
+  const result: ValueObject = {};
   for (const part of body.parts) {
     // Walk parts in source order so attribute / block interleaving is
     // preserved (matters only if two same-typed blocks straddle an
@@ -111,13 +115,13 @@ export function exprToValue(expr: ExprNode): Value {
       return items;
     }
     case "Object": {
-      const obj: { [key: string]: Value } = {};
+      const obj: ValueObject = {};
       for (const item of expr.items) {
         const key = itemKeyToLiteralString(item.key);
         if (key === null) return wrap(expr);
         const val = exprToValue(item.value);
         if (isExpression(val)) return wrap(expr);
-        obj[key] = val;
+        setOwn(obj, key, val);
       }
       return obj;
     }
@@ -137,13 +141,55 @@ export function exprToValue(expr: ExprNode): Value {
   }
 }
 
-/** Returns true for Expression wrapper objects. */
+/**
+ * Returns true for Expression wrapper objects. `__hcl` must be an own
+ * key: an object that only inherits it is not a wrapper.
+ */
 export function isExpression(v: unknown): v is Expression {
   return (
     typeof v === "object" &&
     v !== null &&
+    Object.hasOwn(v, "__hcl") &&
     (v as { __hcl?: unknown }).__hcl === EXPRESSION_TAG
   );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Own keys
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** A plain object in a Value: Object.prototype is its prototype. */
+type ValueObject = { [key: string]: Value };
+
+/**
+ * Read an own key. A plain `obj[key]` finds an inherited member when
+ * the object has no own key of that name: `obj["constructor"]` is the
+ * Object function and `obj["__proto__"]` is Object.prototype itself.
+ */
+function getOwn(obj: ValueObject, key: string): Value | undefined {
+  return Object.hasOwn(obj, key) ? obj[key] : undefined;
+}
+
+/**
+ * Write an own key. For a name that Object.prototype has, a plain
+ * `obj[key] = v` can go wrong: `obj["__proto__"] = v` sets the object's
+ * prototype instead of adding a key, and assigning any inherited name
+ * throws when Object.prototype is frozen. Defining the property does
+ * neither, with the same flags an assignment would give. Any other name
+ * takes the plain assignment, which makes the same own key and keeps
+ * the common case as fast as it was.
+ */
+function setOwn(obj: ValueObject, key: string, value: Value): void {
+  if (!(key in Object.prototype)) {
+    obj[key] = value;
+    return;
+  }
+  Object.defineProperty(obj, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -158,11 +204,8 @@ function isBlockOrAttribute(
   return kind === "Attribute" || kind === "Block";
 }
 
-function applyAttribute(
-  target: { [key: string]: Value },
-  attr: AttributeNode,
-): void {
-  target[attr.name] = exprToValue(attr.expression);
+function applyAttribute(target: ValueObject, attr: AttributeNode): void {
+  setOwn(target, attr.name, exprToValue(attr.expression));
 }
 
 /**
@@ -170,35 +213,31 @@ function applyAttribute(
  * assign the block's body value at the leaf, collecting duplicates
  * into an array.
  */
-function applyBlock(
-  target: { [key: string]: Value },
-  block: BlockNode,
-): void {
-  const labels = block.labels
-    ? block.labels.labels.map((l) => l.value)
-    : [];
+function applyBlock(target: ValueObject, block: BlockNode): void {
+  const labels = block.labels ? block.labels.labels.map((l) => l.value) : [];
   const path = [block.type, ...labels];
   const bodyValue = toValue(block.body);
 
-  let container: { [key: string]: Value } = target;
+  let container: ValueObject = target;
   for (let i = 0; i < path.length - 1; i++) {
     const key = path[i]!;
-    const existing = container[key];
-    if (!isPlainObject(existing)) {
+    let next = getOwn(container, key);
+    if (!isPlainObject(next)) {
       // Either missing entirely, an array (from earlier duplicate
       // grouping), or a primitive (path collision). In the first case,
       // create a fresh object. In the latter cases we intentionally
       // overwrite — later content wins — matching hcl2-json-parser's
       // behavior on degenerate inputs.
-      container[key] = {};
+      next = {};
+      setOwn(container, key, next);
     }
-    container = container[key] as { [key: string]: Value };
+    container = next;
   }
 
   const leaf = path[path.length - 1]!;
-  const existing = container[leaf];
+  const existing = getOwn(container, leaf);
   if (existing === undefined) {
-    container[leaf] = bodyValue;
+    setOwn(container, leaf, bodyValue);
     return;
   }
   if (Array.isArray(existing)) {
@@ -206,17 +245,12 @@ function applyBlock(
     return;
   }
   // Existing scalar / object → upgrade to an array with both entries.
-  container[leaf] = [existing, bodyValue];
+  setOwn(container, leaf, [existing, bodyValue]);
 }
 
-function isPlainObject(
-  v: Value | undefined,
-): v is { [key: string]: Value } {
+function isPlainObject(v: Value | undefined): v is ValueObject {
   return (
-    typeof v === "object" &&
-    v !== null &&
-    !Array.isArray(v) &&
-    !isExpression(v)
+    typeof v === "object" && v !== null && !Array.isArray(v) && !isExpression(v)
   );
 }
 
