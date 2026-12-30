@@ -120,10 +120,10 @@ const updated = stringify(v);
 ```
 
 The keys of the object you pass in become top-level attribute and
-block names, so each one must be a valid identifier. A key that would
-need quotes, such as `stringify({ "has space": 1 })`, throws a
-`TypeError`, because a body can't hold a quoted name. Keys one level
-down can be anything: they become labels or object-literal keys.
+block names, so each one that gets written must be a valid identifier.
+A key that would need quotes, such as `stringify({ "has space": 1 })`,
+throws a `TypeError`, because a body can't hold a quoted name. Keys one
+level down can be anything: they become labels or object-literal keys.
 
 For edits that must preserve comments, blank lines, and original
 formatting, use `parseDocument` instead:

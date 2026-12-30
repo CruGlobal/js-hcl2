@@ -176,10 +176,13 @@ interface StringifyOptions {
 }
 ```
 
-The root must be a plain object whose keys are valid identifiers, since
-a body can only hold bare attribute and block names. Anything else
-throws a `TypeError`: `stringify({ "has space": 1 })` would otherwise
-print `"has space" = 1`, which no parser accepts.
+The root must be a plain object, or `stringify` throws a `TypeError`.
+Every root key that gets written must be a valid identifier, since a
+body can only hold bare attribute and block names. So
+`stringify({ "has space": 1 })` throws a `TypeError` rather than print
+`"has space" = 1`, which no parser accepts. A root key whose value is
+`undefined`, or that the replacer drops, is not written, so it is not
+checked.
 
 Canonical, opinionated output. Round-trips are *not* guaranteed to be
 byte-identical, but `parse(stringify(parse(x))) === parse(x)` (structural
