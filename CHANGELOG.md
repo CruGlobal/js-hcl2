@@ -5,6 +5,30 @@ All notable changes to `@cruglobal/js-hcl2` will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.7](https://github.com/CruGlobal/js-hcl2/compare/v0.1.6...v0.1.7) (2026-12-30)
+
+
+### Fixed
+
+* keep a same-line comment when Document.set writes a heredoc (BLOKS-80) ([#106](https://github.com/CruGlobal/js-hcl2/issues/106)) ([49560e4](https://github.com/CruGlobal/js-hcl2/commit/49560e47cb132eb89c9d939647dab8c2de5905d2))
+* keep keys named after Object.prototype members as own keys (BLOKS-99) ([#108](https://github.com/CruGlobal/js-hcl2/issues/108)) ([934b3ec](https://github.com/CruGlobal/js-hcl2/commit/934b3ec64a07018b00dfa5f9257d22a00bca45f7))
+* match Terraform on heredoc markers, legacy indexes, object commas, BOM and identifier characters (BLOKS-66) ([#105](https://github.com/CruGlobal/js-hcl2/issues/105)) ([9824629](https://github.com/CruGlobal/js-hcl2/commit/9824629912d7a0a209b7525a54750454dee2cd60))
+* write stringify output that reads back for heredocs in tuples, $${, comments and root keys (BLOKS-79) ([#104](https://github.com/CruGlobal/js-hcl2/issues/104)) ([e776002](https://github.com/CruGlobal/js-hcl2/commit/e776002cdb3440e2f6c59129b82d869617f3c7e1))
+
+
+### Changed
+
+* **deps-dev:** Bump cross-spawn from 7.0.6 to 7.1.2 ([#97](https://github.com/CruGlobal/js-hcl2/issues/97)) ([f2fa0e7](https://github.com/CruGlobal/js-hcl2/commit/f2fa0e795d5a39d324edd4f4e3268c7fa7736d35))
+* **deps-dev:** Bump eslint from 10.13.0 to 10.14.0 in the npm-dev-dependencies group ([#92](https://github.com/CruGlobal/js-hcl2/issues/92)) ([ba3e9e9](https://github.com/CruGlobal/js-hcl2/commit/ba3e9e9fb1ca057ff485c91f618c98a34aca3876))
+* **deps-dev:** Bump fast-check from 4.11.0 to 5.0.1 ([#102](https://github.com/CruGlobal/js-hcl2/issues/102)) ([045beed](https://github.com/CruGlobal/js-hcl2/commit/045beedff45f75e736ed60dedf8bd32090d31b6b))
+* **deps-dev:** Bump the npm-dev-dependencies group across 1 directory with 4 updates ([#98](https://github.com/CruGlobal/js-hcl2/issues/98)) ([b9cc84a](https://github.com/CruGlobal/js-hcl2/commit/b9cc84a8d78bac6ee7a4d99eebb774be704eba44))
+* **deps-dev:** Bump the npm-dev-dependencies group with 2 updates ([#93](https://github.com/CruGlobal/js-hcl2/issues/93)) ([fa380f9](https://github.com/CruGlobal/js-hcl2/commit/fa380f9d01da13fc75dde53580c3dcfc3ebdd218))
+* **deps-dev:** Bump the npm-dev-dependencies group with 4 updates ([#99](https://github.com/CruGlobal/js-hcl2/issues/99)) ([d3e2371](https://github.com/CruGlobal/js-hcl2/commit/d3e2371836dfba992570e2d0a98bb81ca17fe170))
+* **deps-dev:** Bump the npm-dev-dependencies group with 5 updates ([#95](https://github.com/CruGlobal/js-hcl2/issues/95)) ([38d649e](https://github.com/CruGlobal/js-hcl2/commit/38d649e7e804787f42ef5f912140807665ddb960))
+* **deps-dev:** Bump the npm-dev-dependencies group with 6 updates ([#94](https://github.com/CruGlobal/js-hcl2/issues/94)) ([3ee4808](https://github.com/CruGlobal/js-hcl2/commit/3ee4808437ae1aca4863f106a94ed328138296df))
+* **deps-dev:** Bump typescript-eslint from 8.76.0 to 8.77.0 in the npm-dev-dependencies group ([#101](https://github.com/CruGlobal/js-hcl2/issues/101)) ([ee994bd](https://github.com/CruGlobal/js-hcl2/commit/ee994bd8cff4c5c59b7718cab50e68b83f649bdb))
+* **deps-dev:** patch ws, minimatch and serialize-javascript advisories ([#103](https://github.com/CruGlobal/js-hcl2/issues/103)) ([99634de](https://github.com/CruGlobal/js-hcl2/commit/99634dee4d0c862a172ed7a8a2dc8a11b43b9375))
+
 ## [0.1.6](https://github.com/CruGlobal/js-hcl2/compare/v0.1.5...v0.1.6) (2026-11-02)
 
 

@@ -1,6 +1,6 @@
 {
   "name": "@cruglobal/js-hcl2",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Parse and encode HashiCorp Configuration Language v2 (HCL2) in TypeScript, with lossless round-trip support.",
   "keywords": [
     "hcl",
