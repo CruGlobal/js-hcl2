@@ -548,7 +548,11 @@ function endHeredocLine(
     mutateToken(next, { leadingTrivia: "" });
   }
   if (!isNewline(next)) parts.splice(idx + 1, 0, makeNewlineToken(newline));
-  const comment = rest.replace(/^[ \t]+|[ \t]+$/g, "");
+  // A line comment at the end of a file with no final line break keeps
+  // a lone CR (it is not a line break). It goes with the blanks, so the
+  // moved line ends in just the file's line break, as a fresh parse
+  // reads it.
+  const comment = rest.replace(/^[ \t]+|[ \t\r]+$/g, "");
   if (comment) {
     const line = makeNewlineToken(newline);
     mutateToken(line, {
