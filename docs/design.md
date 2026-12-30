@@ -347,6 +347,13 @@ Only LF and CRLF are line breaks, as in HCL's scanner. A CR on its own is
 an `INVALID` token ("invalid character") outside strings and comments;
 inside a quoted string it is "invalid multi-line string" (§5.2), and it
 does not end a `#` or `//` comment, which runs on to the next LF.
+In a heredoc body it is "invalid character" too, with one exception
+that copies a quirk of HCL's scanner: that scanner reads a `$` or `%`
+that does not open `${` or `%{` together with the character after it,
+so a CR right after a single `$` or `%` (one with no `$` or `%` just
+before it) and right before a CR or LF is body text. `$` then a CR then
+a line break parses, and the value keeps the CR; `$$` then the same, or
+`$` then a CR then other text, does not.
 `SourceFile` counts lines the same way, so positions after a lone CR
 match Terraform's; an error snippet shows a lone CR as a space. A `/*`
 with no `*/` after it is not trivia: it and the rest of the file become

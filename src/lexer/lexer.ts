@@ -860,6 +860,10 @@ export class Lexer {
           if (this.matchHeredocEnd(this.pos, mode.heredoc) > 0) break;
           continue;
         }
+        if (c === CR && this.crAfterMarkerChar(this.pos)) {
+          this.pos++;
+          continue;
+        }
         if (c === CR) {
           // A lone CR is not a line break (hashicorp/hcl reports "Invalid
           // character"). It gets its own INVALID token and the body
@@ -937,6 +941,24 @@ export class Lexer {
       lexemeStart,
       lexemeEnd,
       lexemeEnd,
+    );
+  }
+
+  /**
+   * True if the lone CR at `at` in a heredoc body is body text, as
+   * hashicorp/hcl's scanner reads it: right after a single `$` or `%`
+   * (one that is not itself read with a `$` or `%` before it) and right
+   * before a CR or LF. The scanner reads such a `$` or `%` together with
+   * the character after it, so `$` then a CR then a line break is text;
+   * a CR there followed by anything else is still an invalid character.
+   */
+  private crAfterMarkerChar(at: number): boolean {
+    const isMarker = (c: number): boolean => c === DOLLAR || c === PERCENT;
+    const next = this.text.charCodeAt(at + 1);
+    return (
+      (next === CR || next === LF) &&
+      isMarker(this.text.charCodeAt(at - 1)) &&
+      !isMarker(this.text.charCodeAt(at - 2))
     );
   }
 
