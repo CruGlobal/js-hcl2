@@ -286,6 +286,39 @@ describe("BLOKS-77: Document.set indents a multi-line value", () => {
     );
   });
 
+  it("inserts into an empty or one-line block one file step in", () => {
+    // In a tab or 4-space file, the inserted argument and its value both
+    // follow the file's step, not two spaces.
+    const tab = "a {\n\tx = 1\n}\nb {}\n";
+    expect(setOut(tab, ["b", "z"], LIST)).toBe(
+      "a {\n\tx = 1\n}\nb {\n\tz = [\n" +
+        `\t\t${QA},\n\t\t${QB},\n\t\t${QC},\n` +
+        "\t]\n}\n",
+    );
+    const four = "a {\n    x = 1\n}\nb { y = 1 }\n";
+    expect(setOut(four, ["b", "z"], LIST)).toBe(
+      "a {\n    x = 1\n}\nb {\n    y = 1\n    z = [\n" +
+        `        ${QA},\n        ${QB},\n        ${QC},\n` +
+        "    ]\n}\n",
+    );
+    expect(setOut("a {\n    b {}\n}\n", ["a", "b", "y"], 1)).toBe(
+      "a {\n    b {\n        y = 1\n    }\n}\n",
+    );
+  });
+
+  it("splits a block after a block comment from where the comment starts", () => {
+    expect(setOut("/* c\n   d */ b {}\n", ["b", "z"], 1)).toBe(
+      "/* c\n   d */ b {\n  z = 1\n}\n",
+    );
+  });
+
+  it("splits a one-line block for a heredoc one file step in", () => {
+    const input = "a {\n    b { x = 1 }\n}\n";
+    expect(setOut(input, ["a", "b", "x"], "l1\nl2\nl3\n")).toBe(
+      "a {\n    b {\n        x = <<EOT\nl1\nl2\nl3\nEOT\n    }\n}\n",
+    );
+  });
+
   it("indents a list inserted into an empty nested block", () => {
     const input = "a {\n  b {}\n}\n";
     expect(setOut(input, ["a", "b", "y"], LIST)).toBe(
@@ -322,14 +355,16 @@ const value: fc.Arbitrary<Value> = fc.letrec<{ v: Value }>((tie) => ({
 const BLOCKS = ["a", "b", "c"];
 
 /**
- * A file with an argument `x<d>` and a block at each depth d up to 3,
- * plus `z<d>` after the block, so an edit has text on both sides.
+ * A file with an argument `x<d>`, a one-line block `o<d>` and a block at
+ * each depth d up to 3, plus `z<d>` after the block, so an edit has text
+ * on both sides.
  */
 function makeFile(step: string, nl: string): string {
   const out: string[] = [];
   const open = (d: number) => {
     const pad = step.repeat(d);
     out.push(`${pad}x${d} = 1`);
+    out.push(`${pad}o${d} { x = 1 }`);
     if (d < 3) {
       out.push(`${pad}${BLOCKS[d]} {`);
       open(d + 1);
@@ -349,29 +384,48 @@ describe("BLOKS-77 property: Document.set indents like terraform fmt", () => {
         fc.constantFrom("  ", "    ", "\t"),
         fc.constantFrom("\n", "\r\n"),
         fc.integer({ min: 0, max: 3 }),
-        fc.boolean(),
-        (v, step, nl, depth, insert) => {
+        fc.constantFrom("insert", "replace", "one-line"),
+        (v, step, nl, depth, op) => {
           const input = makeFile(step, nl);
-          const path = [...BLOCKS.slice(0, depth), insert ? "y" : `x${depth}`];
+          const blocks = BLOCKS.slice(0, depth);
+          const path =
+            op === "insert"
+              ? [...blocks, "y"]
+              : op === "replace"
+                ? [...blocks, `x${depth}`]
+                : [...blocks, `o${depth}`, "x"];
           const out = setOut(input, path, v);
           expect(misIndented(out, step)).toEqual([]);
           // Every byte outside the edited argument is the same: an insert
           // goes after `z<d>`, the last line of its body, and a replace
-          // keeps all of `x<d> = 1`'s line but the value.
+          // keeps all of `x<d> = 1`'s line but the value. In the one-line
+          // block, a value that ends in a heredoc splits the block, so
+          // only the text up to `{` and after the line is kept.
           const pad = step.repeat(depth);
-          const line = insert ? `${pad}z${depth} = 2` : `${pad}x${depth} = 1`;
+          const line =
+            op === "insert"
+              ? `${pad}z${depth} = 2`
+              : op === "replace"
+                ? `${pad}x${depth} = 1`
+                : `${pad}o${depth} { x = 1 }`;
           const start = input.startsWith(line + nl)
             ? 0
             : input.indexOf(nl + line + nl) + nl.length;
-          const cut = insert ? start + line.length + nl.length : start;
+          const end = start + line.length;
+          const [cut, rest] =
+            op === "insert"
+              ? [end + nl.length, end + nl.length]
+              : op === "replace"
+                ? [start, end]
+                : [start + `${pad}o${depth} {`.length, end];
           const before = input.slice(0, cut);
-          const after = input.slice(insert ? cut : cut + line.length);
+          const after = input.slice(rest);
           expect(out.startsWith(before)).toBe(true);
           expect(out.endsWith(after)).toBe(true);
           expect(out.length).toBeGreaterThan(before.length + after.length);
         },
       ),
-      { numRuns: 400 },
+      { numRuns: 600 },
     );
   });
 });
