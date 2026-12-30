@@ -129,6 +129,10 @@ Design notes:
 - **Any expression that references variables, calls functions, or uses
   operators** is returned as an `Expression` object. Callers can inspect
   `.source` for display, or `.ast` for structural manipulation.
+  `.source` runs from the expression's first token to the end of its
+  last token's trailing trivia, so it keeps a same-line comment:
+  `parse("a = [x] # note\n").a.source` is `"[x] # note"`. The printer
+  trims that comment where more text follows on the line (§8.1).
 - **Block grouping.** HCL allows repeated blocks with the same labels
   (`resource "aws_s3_bucket" "a" {...}` and `resource "aws_s3_bucket" "b"
   {...}`). `parse` returns repeated blocks as an array:
@@ -154,10 +158,20 @@ interface StringifyOptions {
   trailingNewline?: boolean;
   /** Sort object keys alphabetically. Default: false (preserves insertion order). */
   sortKeys?: boolean;
-  /** Override how a specific JS value is encoded (like JSON.stringify's replacer). */
+  /**
+   * Override how a specific JS value is encoded (like JSON.stringify's
+   * replacer). Called once with key "" for the root, then once for every
+   * key of every object, block labels included, before anything is
+   * printed. Tuple items are not passed to it.
+   */
   replacer?: (key: string, value: unknown) => unknown;
 }
 ```
+
+The root must be a plain object whose keys are valid identifiers, since
+a body can only hold bare attribute and block names. Anything else
+throws a `TypeError`: `stringify({ "has space": 1 })` would otherwise
+print `"has space" = 1`, which no parser accepts.
 
 Canonical, opinionated output. Round-trips are *not* guaranteed to be
 byte-identical, but `parse(stringify(parse(x))) === parse(x)` (structural
@@ -594,15 +608,22 @@ Rules:
    attributes appear in a body, the `=` signs are **not** column-aligned in
    v1.0 (matches `terraform fmt` behavior: alignment is done per-group with
    blank-line separators, which is a rabbit hole; canonical output uses
-   single-space alignment).
+   single-space alignment). Attribute and block names are never quoted,
+   so a root key that is not an identifier is a `TypeError` (§3.2).
 4. **Strings**: double-quoted with minimal escaping. Newlines inside become
    `\n`. If a string contains more than two `\n`s or is longer than 80
-   columns, the printer emits a heredoc.
+   columns, and ends with `\n`, the printer emits a heredoc. `${` and `%{`
+   are written as `$${` and `%%{` in both forms, so they read back as
+   text. A string is always quoted in two cases: inside a tuple, where a
+   comma follows it, and when it holds a CR that is not part of a CRLF,
+   which a heredoc body can't hold.
 5. **Numbers**: printed with `toString()`; no locale formatting. Non-finite
    numbers (`NaN`, `Infinity`) are encoded as `null` by default (configurable
    via `replacer`).
 6. **Tuples**: `[a, b, c]` on one line if total width < 80 cols, otherwise
-   one item per line with trailing commas.
+   one item per line with trailing commas. After an `Expression` that
+   ends with a heredoc's closing marker, the comma goes on the next line,
+   since the marker must end its line (`terraform fmt` keeps this shape).
 7. **Objects**: same wrapping rule as tuples. Keys that are valid HCL
    identifiers are emitted bare (`foo = 1`); keys that are not are emitted
    as quoted strings (`"foo.bar" = 1`). `for` and `null` are quoted too:
@@ -628,13 +649,32 @@ Rules:
      (`"roles/viewer"`) is written as an object literal. One block parses
      as an object, not a one-item list, so a one-item array of objects is
      written as a tuple.
+9. **Replacer**: runs over the whole tree before anything is printed, the
+   way `JSON.stringify` does, so the block-or-attribute choice above is
+   made on the replaced values and the output reads back to them. Keys
+   that become block labels are passed to it like any other key.
 
 ### 8.1 Expression round-trip
 
 When an `Expression` object appears in the input to `stringify`, the
-printer emits its `.source` verbatim, with a best-effort re-indent of
-multi-line expressions. This means
-`stringify(parse(x))` preserves every user-written expression exactly.
+printer emits its `.source` verbatim where the expression ends its line:
+an attribute in a body, or the whole value given to `Document.set`. It
+does not re-indent multi-line expressions, since heredoc bodies are
+whitespace-sensitive. This means `stringify(parse(x))` preserves every
+user-written expression exactly, along with a same-line comment after
+an attribute's expression.
+
+Inside a tuple or object literal, more text follows on the line, so the
+printer trims the trivia before the expression's first token and after
+its last, including the same-line comment that `.source` keeps
+(`[x] # note` prints as `[x]`). If the expression ends with a heredoc's
+closing marker, the comma after it goes on the next line (rule 6).
+
+The trim lives in the printer, not in the Value projection, for three
+reasons. `.source` stays the parser's text, so `HCL.parse` and
+`parseDocument().toValue()`, which share one projection, are unchanged
+and still agree. Only the printer knows whether more text follows on
+the line. And an `Expression` built by hand gets the same treatment.
 
 ---
 

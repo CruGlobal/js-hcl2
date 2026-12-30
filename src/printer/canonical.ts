@@ -29,8 +29,21 @@
  * `resource "type" "name" {}` shape from the corresponding nested Value.
  * A one-item list of objects is written as a tuple, because one block
  * parses back as an object, so write a single block as an object.
+ *
+ * A body can only hold bare names, so a root key that is not an
+ * identifier is a TypeError.
+ *
+ * Inside a tuple or object literal, more text can follow a value on its
+ * line, so an Expression's same-line comment is trimmed there. In a
+ * tuple a comma follows every item, and a heredoc's closing marker must
+ * end its line: strings in a tuple are always quoted, and the comma
+ * after an Expression that ends in a heredoc goes on the next line.
  */
 
+import { lex } from "../lexer/lexer.js";
+import { TokenKind } from "../lexer/token.js";
+import type { Token } from "../lexer/token.js";
+import { SourceFile } from "../source.js";
 import { isIdContinue, isIdStart } from "../unicode.js";
 import type { Expression, Value } from "../value.js";
 import { isExpression } from "../value.js";
@@ -43,8 +56,11 @@ export interface StringifyOptions {
   /** Sort object/block-body keys alphabetically. Default: false. */
   sortKeys?: boolean;
   /**
-   * JSON-style replacer. Called for every (key, value) pair as the
-   * printer walks the tree. Return `undefined` to omit the pair.
+   * JSON-style replacer. Called once with key `""` for the root, then
+   * once for every key of every object, including keys that become
+   * block labels, before anything is printed. Return `undefined` to
+   * omit the pair. Tuple items are not passed to it, but objects inside
+   * a tuple are walked.
    */
   replacer?: (key: string, value: unknown) => unknown;
 }
@@ -72,26 +88,18 @@ export function stringifyExpression(
   value: Value,
   options: StringifyOptions = {},
 ): string {
-  const opts: ResolvedStringifyOptions = {
-    indent: options.indent ?? DEFAULTS.indent,
-    trailingNewline: options.trailingNewline ?? DEFAULTS.trailingNewline,
-    sortKeys: options.sortKeys ?? DEFAULTS.sortKeys,
-    replacer: options.replacer,
-  };
-  const resolved = applyReplacer("", value, opts.replacer);
-  return printValueExpression(resolved, 0, opts);
+  const opts = resolveOptions(options);
+  return printValueExpression(applyReplacer(value, opts), 0, opts);
 }
 
 /** Canonical stringify. See StringifyOptions for options. */
-export function stringify(value: Value, options: StringifyOptions = {}): string {
-  const opts: ResolvedStringifyOptions = {
-    indent: options.indent ?? DEFAULTS.indent,
-    trailingNewline: options.trailingNewline ?? DEFAULTS.trailingNewline,
-    sortKeys: options.sortKeys ?? DEFAULTS.sortKeys,
-    replacer: options.replacer,
-  };
+export function stringify(
+  value: Value,
+  options: StringifyOptions = {},
+): string {
+  const opts = resolveOptions(options);
 
-  const root = applyReplacer("", value, opts.replacer);
+  const root = applyReplacer(value, opts);
   if (!isPlainObject(root)) {
     throw new TypeError(
       `HCL.stringify expects a plain object at the root (got ${describe(root)})`,
@@ -121,12 +129,8 @@ function printBody(
   opts: ResolvedStringifyOptions,
   out: string[],
 ): void {
-  const keys = opts.sortKeys
-    ? [...Object.keys(obj)].sort()
-    : Object.keys(obj);
-  for (const key of keys) {
-    const raw = obj[key];
-    const value = applyReplacer(key, raw, opts.replacer);
+  for (const key of orderedKeys(obj, opts)) {
+    const value = obj[key];
     if (value === undefined) continue;
     printBodyEntry(key, value, depth, opts, out);
   }
@@ -139,11 +143,16 @@ function printBodyEntry(
   opts: ResolvedStringifyOptions,
   out: string[],
 ): void {
-  // Block emission requires an identifier key at the body level
-  // (block TYPES cannot be quoted). Non-identifier keys fall through
-  // to attribute emission, even if the value would otherwise be
-  // emitted as a block.
-  if (isValidIdentifier(key) && canEmitAsBlocks(value)) {
+  // Attribute and block names can't be quoted. Only the root can get
+  // here with another key: a block body is used only when all its keys
+  // are identifiers.
+  if (!isValidIdentifier(key)) {
+    throw new TypeError(
+      `HCL.stringify cannot write the root key ${JSON.stringify(key)}: ` +
+        "a top-level attribute or block name must be a valid identifier",
+    );
+  }
+  if (canEmitAsBlocks(value)) {
     emitAsBlocks(key, [], value, depth, opts, out);
     return;
   }
@@ -175,10 +184,7 @@ function emitAsBlocks(
   }
   const body = value as Record<string, Value>;
   if (isLabelLayer(body)) {
-    const keys = opts.sortKeys
-      ? [...Object.keys(body)].sort()
-      : Object.keys(body);
-    for (const label of keys) {
+    for (const label of orderedKeys(body, opts)) {
       emitAsBlocks(type, [...labels, label], body[label]!, depth, opts, out);
     }
     return;
@@ -194,7 +200,7 @@ function emitBlockShell(
   opts: ResolvedStringifyOptions,
   out: string[],
 ): void {
-  const header = [formatIdentOrQuoted(type), ...labels.map(quotedString)].join(" ");
+  const header = [type, ...labels.map(quotedString)].join(" ");
   const prefix = indent(depth, opts);
   if (Object.keys(body).length === 0) {
     out.push(`${prefix}${header} {}\n`);
@@ -213,9 +219,8 @@ function emitAttribute(
   out: string[],
 ): void {
   const prefix = indent(depth, opts);
-  const keyText = formatIdentOrQuoted(key);
   const valueText = printValueExpression(value, depth, opts);
-  out.push(`${prefix}${keyText} = ${valueText}\n`);
+  out.push(`${prefix}${key} = ${valueText}\n`);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -246,8 +251,43 @@ function printExpressionWrapper(
   // Expression would mutate heredoc body content (heredoc bodies are
   // whitespace-sensitive); preserving `.source` as-is is the only safe
   // option, and makes the round-trip property trivially hold for any
-  // expression wrapper the parser produced.
+  // expression wrapper the parser produced. This is the text for an
+  // Expression that ends its line; see inlineExpression for one that
+  // sits inside a tuple or object literal.
   return expr.source;
+}
+
+/** Printed text, plus whether it ends with a heredoc's closing marker. */
+interface PrintedItem {
+  readonly text: string;
+  readonly endsWithHeredoc: boolean;
+}
+
+/**
+ * An Expression's text for a place where more text follows on its line
+ * (a tuple item or an object-literal value). `.source` keeps the
+ * same-line comment after the expression (it is the trailing trivia of
+ * its last token), and that comment would hide the rest of the line,
+ * so trivia before the first token and after the last is trimmed.
+ * Also reports whether the expression ends with a heredoc's closing
+ * marker, which has to end its line.
+ */
+function inlineExpression(expr: Expression): PrintedItem {
+  const source = expr.source;
+  let first: Token | undefined;
+  let last: Token | undefined;
+  for (const token of lex(new SourceFile(source))) {
+    if (token.kind === TokenKind.NEWLINE || token.kind === TokenKind.EOF) {
+      continue;
+    }
+    first ??= token;
+    last = token;
+  }
+  if (!first || !last) return { text: source, endsWithHeredoc: false };
+  return {
+    text: source.slice(first.range.start.offset, last.range.end.offset),
+    endsWithHeredoc: last.kind === TokenKind.HEREDOC_END,
+  };
 }
 
 function printNumber(n: number): string {
@@ -262,15 +302,42 @@ function printTuple(
   opts: ResolvedStringifyOptions,
 ): string {
   if (items.length === 0) return "[]";
-  const flatParts = items.map((v) => printValueExpression(v, depth, opts));
-  const inline = `[${flatParts.join(", ")}]`;
-  if (fitsInline(indent(depth, opts).length + inline.length) && !containsNewline(inline)) {
+  const parts = items.map((v) => printTupleItem(v, depth, opts));
+  const inline = `[${parts.map((p) => p.text).join(", ")}]`;
+  if (
+    fitsInline(indent(depth, opts).length + inline.length) &&
+    !containsNewline(inline)
+  ) {
     return inline;
   }
   const innerIndent = indent(depth + 1, opts);
   const outerIndent = indent(depth, opts);
-  const body = flatParts.map((p) => `${innerIndent}${p},`).join("\n");
+  // A heredoc's closing marker must end its line, so the comma after
+  // it goes on the next line (`terraform fmt` keeps that shape).
+  const body = parts
+    .map(
+      (p) =>
+        `${innerIndent}${p.text}${p.endsWithHeredoc ? `\n${innerIndent}` : ""},`,
+    )
+    .join("\n");
   return `[\n${body}\n${outerIndent}]`;
+}
+
+function printTupleItem(
+  value: Value,
+  depth: number,
+  opts: ResolvedStringifyOptions,
+): PrintedItem {
+  // A comma follows every item, so a string is always quoted here: a
+  // heredoc's closing marker can't share its line with the comma.
+  if (typeof value === "string") {
+    return { text: quotedString(value), endsWithHeredoc: false };
+  }
+  if (isExpression(value)) return inlineExpression(value);
+  return {
+    text: printValueExpression(value, depth, opts),
+    endsWithHeredoc: false,
+  };
 }
 
 function printObjectLiteral(
@@ -278,20 +345,25 @@ function printObjectLiteral(
   depth: number,
   opts: ResolvedStringifyOptions,
 ): string {
-  const keys = opts.sortKeys ? [...Object.keys(obj)].sort() : Object.keys(obj);
-  if (keys.length === 0) return "{}";
   const entries: string[] = [];
-  for (const k of keys) {
-    const raw = obj[k]!;
-    const value = applyReplacer(k, raw, opts.replacer);
+  for (const k of orderedKeys(obj, opts)) {
+    const value = obj[k];
     if (value === undefined) continue;
     const keyText = formatObjectKey(k);
-    const valText = printValueExpression(value, depth, opts);
+    // An entry may share its line with the next one (`{ a = x, b = 1 }`),
+    // so an Expression's trailing comment is trimmed. A heredoc here
+    // forces one entry per line, with no commas, so it can stay.
+    const valText = isExpression(value)
+      ? inlineExpression(value).text
+      : printValueExpression(value, depth, opts);
     entries.push(`${keyText} = ${valText}`);
   }
   if (entries.length === 0) return "{}";
   const inline = `{ ${entries.join(", ")} }`;
-  if (fitsInline(indent(depth, opts).length + inline.length) && !containsNewline(inline)) {
+  if (
+    fitsInline(indent(depth, opts).length + inline.length) &&
+    !containsNewline(inline)
+  ) {
     return inline;
   }
   const innerIndent = indent(depth + 1, opts);
@@ -306,6 +378,7 @@ function printObjectLiteral(
 
 const HEREDOC_NEWLINE_THRESHOLD = 2;
 const HEREDOC_WIDTH_THRESHOLD = 80;
+const LONE_CR = /\r(?!\n)/;
 
 function printString(
   value: string,
@@ -316,11 +389,12 @@ function printString(
   // delimiter is part of the body). We can only lossly emit a value as
   // a heredoc when it already ends with \n — otherwise fall back to a
   // quoted string even if it would otherwise cross the thresholds.
+  // A heredoc body can't hold a CR that is not part of a CRLF.
   const newlineCount = countOccurrences(value, "\n");
   const shouldConsiderHeredoc =
     newlineCount > HEREDOC_NEWLINE_THRESHOLD ||
     quotedString(value).length > HEREDOC_WIDTH_THRESHOLD;
-  if (shouldConsiderHeredoc && value.endsWith("\n")) {
+  if (shouldConsiderHeredoc && value.endsWith("\n") && !LONE_CR.test(value)) {
     return printHeredoc(value, depth, opts);
   }
   return quotedString(value);
@@ -379,8 +453,11 @@ function printHeredoc(
   // one that separates the last content line from the closing delimiter
   // line.
   // Escape only template markers; heredoc bodies don't use backslash
-  // escapes.
-  const escaped = value.replace(/\$\{/g, "$${").replace(/%\{/g, "%%{");
+  // escapes. The replacements are functions because `$$` in a
+  // replacement string means one `$`.
+  const escaped = value
+    .replace(/\$\{/g, () => "$${")
+    .replace(/%\{/g, () => "%%{");
   const delimiter = chooseHeredocDelimiter(escaped);
   return `<<${delimiter}\n${escaped}${indent(depth, opts)}${delimiter}`;
 }
@@ -417,10 +494,6 @@ export function isValidIdentifier(s: string): boolean {
   return true;
 }
 
-function formatIdentOrQuoted(key: string): string {
-  return isValidIdentifier(key) ? key : quotedString(key);
-}
-
 /**
  * Keys that are identifiers but do not read back as a name in an
  * object literal: `{ for = 1 }` starts a for expression, and
@@ -440,13 +513,52 @@ function formatObjectKey(key: string): string {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-function applyReplacer(
-  key: string,
-  value: unknown,
-  replacer: ResolvedStringifyOptions["replacer"],
-): Value {
-  if (!replacer) return value as Value;
-  return replacer(key, value) as Value;
+function resolveOptions(options: StringifyOptions): ResolvedStringifyOptions {
+  return {
+    indent: options.indent ?? DEFAULTS.indent,
+    trailingNewline: options.trailingNewline ?? DEFAULTS.trailingNewline,
+    sortKeys: options.sortKeys ?? DEFAULTS.sortKeys,
+    replacer: options.replacer,
+  };
+}
+
+/**
+ * Run the replacer over the whole tree before anything is printed, the
+ * way JSON.stringify does: once for the root (key `""`), then once for
+ * every key of every plain object in what it returned, labels included.
+ * The block-or-attribute choice is then made on the replaced values,
+ * so the output reads back to them. Tuple items are not passed to the
+ * replacer, but objects inside a tuple are walked. An Expression is a
+ * leaf.
+ */
+function applyReplacer(value: Value, opts: ResolvedStringifyOptions): Value {
+  const replacer = opts.replacer;
+  if (!replacer) return value;
+  const walk = (v: unknown): unknown => {
+    if (Array.isArray(v)) return v.map(walk);
+    if (!isPlainObject(v)) return v;
+    const out: Record<string, Value> = {};
+    for (const key of orderedKeys(v, opts)) {
+      const next = replacer(key, v[key]);
+      if (next === undefined) continue;
+      // defineProperty, so a "__proto__" key stays an own key.
+      Object.defineProperty(out, key, {
+        value: walk(next),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return out;
+  };
+  return walk(replacer("", value)) as Value;
+}
+
+function orderedKeys(
+  obj: Record<string, Value>,
+  opts: ResolvedStringifyOptions,
+): string[] {
+  return opts.sortKeys ? Object.keys(obj).sort() : Object.keys(obj);
 }
 
 function isPlainObject(v: unknown): v is Record<string, Value> {
