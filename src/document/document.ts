@@ -36,6 +36,7 @@ import { print } from "../parser/print.js";
 import {
   isValidIdentifier,
   stringifyExpression,
+  type LineIndent,
 } from "../printer/canonical.js";
 import { toValue, type Value } from "../value.js";
 
@@ -148,7 +149,15 @@ export class Document {
     const resolved = resolve(this.body, segs);
     if (resolved && resolved.node.kind === "Attribute") {
       const attr = resolved.node;
-      replaceAttributeValue(attr, value);
+      const base = argumentLineIndent(
+        resolved.parentBody,
+        resolved.parentBlock,
+        attr,
+      );
+      replaceAttributeValue(attr, value, {
+        base,
+        step: indentStep(this.body, resolved.parentBlock, base),
+      });
       // A heredoc's closing marker has to end its line, so a one-line
       // block can't hold one, and nothing else can follow it there.
       const end = lastToken(attr.expression);
@@ -177,7 +186,7 @@ export class Document {
         throw new Error(`set() could not locate parent body for path ${JSON.stringify(segs)}`);
       }
     }
-    insertAttribute(block?.body ?? this.body, block, newName, value, newline);
+    insertAttribute(this.body, block, newName, value, newline);
   }
 
   /**
@@ -376,14 +385,19 @@ function isBlock(n: unknown): n is BlockNode {
  * given Value. The IDENT + ASSIGN tokens and trivia around them stay
  * untouched; the replacement preserves the old expression's first-
  * token leading trivia (the space after `=`) and last-token trailing
- * trivia (typically empty, occasionally a same-line comment).
+ * trivia (typically empty, occasionally a same-line comment). `lines`
+ * places the lines of a multi-line value.
  */
-function replaceAttributeValue(attr: AttributeNode, value: Value): void {
+function replaceAttributeValue(
+  attr: AttributeNode,
+  value: Value,
+  lines: LineIndent,
+): void {
   const oldExpr = attr.expression;
   const oldFirst = firstToken(oldExpr);
   const oldLast = lastToken(oldExpr);
 
-  const newExprText = stringifyExpression(value);
+  const newExprText = stringifyExpression(value, {}, lines);
   const newExpr = parseExpressionStandalone(newExprText);
 
   // Preserve adjacent trivia.
@@ -432,23 +446,24 @@ function parseExpressionStandalone(text: string): ExprNode {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Append a new attribute to the end of `body`, which is `block`'s body
- * or (when `block` is null) the document root. Indentation is copied
- * from the body's existing statements; if none exist, it is one level
- * past the block's own line. The new entry is preceded by a NEWLINE so
- * it does not merge with the previous statement.
+ * Append a new attribute to the end of `block`'s body, or (when `block`
+ * is null) of `root`, the document root. Indentation is copied from the
+ * body's existing statements; if none exist, it is one level past the
+ * block's own line. The new entry is preceded by a NEWLINE so it does
+ * not merge with the previous statement.
  *
  * A block that opens and closes on one line (`b {}`, `b { a = 1 }`) is
  * split over lines first: HCL allows at most one argument in a one-line
  * block, and only when it closes on that line.
  */
 function insertAttribute(
-  body: BodyNode,
+  root: BodyNode,
   block: BlockNode | null,
   name: string,
   value: Value,
   newline: string,
 ): void {
+  const body = block?.body ?? root;
   const parts = body.parts as unknown as (AttributeNode | BlockNode | Token)[];
   let indentTrivia = detectBodyIndent(body) ?? "";
   if (block) {
@@ -465,7 +480,8 @@ function insertAttribute(
   // rather than letting the body-level block-vs-attribute policy kick
   // in and emit them as blocks.
   const keyText = isValidIdentifier(name) ? name : JSON.stringify(name);
-  const exprText = stringifyExpression(value);
+  const step = indentStep(root, block, indentTrivia);
+  const exprText = stringifyExpression(value, {}, { base: indentTrivia, step });
   const attrSource = `${keyText} = ${exprText}`;
   const scaffolded = `${attrSource}\n`;
   const parsed = parseBody(new SourceFile(scaffolded), { bail: true });
@@ -598,6 +614,69 @@ function endHeredocLine(
 /** The `}` that closes `block`. */
 function closingBrace(block: BlockNode): Token {
   return block.parts[block.parts.indexOf(block.body) + 1] as Token;
+}
+
+/**
+ * The indent of the line `attr` starts on: its own, or in a one-line
+ * block (`b { a = 1 }`), the block's.
+ */
+function argumentLineIndent(
+  body: BodyNode,
+  block: BlockNode | null,
+  attr: AttributeNode,
+): string {
+  const idx = body.parts.indexOf(attr);
+  if (block && !isNewline(body.parts[idx - 1])) {
+    return lineIndent(firstToken(block));
+  }
+  return lineIndent(firstToken(attr));
+}
+
+/**
+ * One indent level in this file, for the lines of a multi-line value
+ * whose argument's line is indented `base`: what that line adds to the
+ * line of `block`, the block that holds it. Failing that (a top-level
+ * argument, a one-line block), what the first statement on its own
+ * line in a block adds to the block's line, for the first block in the
+ * file where that is more. Failing that, two spaces, or a tab when
+ * `base` ends in one.
+ */
+function indentStep(
+  root: BodyNode,
+  block: BlockNode | null,
+  base: string,
+): string {
+  if (block) {
+    const step = extraIndent(lineIndent(firstToken(block)), base);
+    if (step) return step;
+  }
+  return fileIndentStep(root) ?? (base.endsWith("\t") ? "\t" : "  ");
+}
+
+/** See indentStep. */
+function fileIndentStep(body: BodyNode): string | undefined {
+  for (const block of body.parts) {
+    if (!isBlock(block)) continue;
+    const parts = block.body.parts;
+    const own = parts.find(
+      (p, i) => (isAttribute(p) || isBlock(p)) && isNewline(parts[i - 1]),
+    );
+    if (own) {
+      const step = extraIndent(
+        lineIndent(firstToken(block)),
+        lineIndent(firstToken(own)),
+      );
+      if (step) return step;
+    }
+    const nested = fileIndentStep(block.body);
+    if (nested !== undefined) return nested;
+  }
+  return undefined;
+}
+
+/** What `inner` adds to `outer`, or "" when it does not start with it. */
+function extraIndent(outer: string, inner: string): string {
+  return inner.startsWith(outer) ? inner.slice(outer.length) : "";
 }
 
 /** One level past the block's own line: a tab if that line's indent ends in one. */
