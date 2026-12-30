@@ -562,6 +562,80 @@ describe("Document edits keep a byte order mark at the start (item 6)", () => {
   );
 });
 
+describe("a CR right after one $ or % in a heredoc, as Terraform reads it", () => {
+  // hashicorp/hcl's scanner reads a `$` or `%` that does not open `${` or
+  // `%{` together with the character after it. When that character is a
+  // CR followed by a line break, the CR is body text, not a lone CR.
+  it.each([
+    ["$", "a = <<EOT\n$\r\r\nEOT\n", "$\r\r\n"],
+    ["%", "a = <<EOT\n%\r\r\nEOT\n", "%\r\r\n"],
+    ["text, then $", "a = <<EOT\nx$\r\r\nEOT\n", "x$\r\r\n"],
+    ["a later line", "a = <<EOT\nx\n%\r\r\nEOT\n", "x\n%\r\r\n"],
+    ["$ after an escaped ${", "a = <<EOT\n$${$\r\r\nEOT\n", "${$\r\r\n"],
+    ["% after an escaped %{", "a = <<EOT\n%%{%\r\r\nEOT\n", "%{%\r\r\n"],
+    ["$ after a space after $", "a = <<EOT\n$ $\r\r\nEOT\n", "$ $\r\r\n"],
+    ["$ after a backslash", "a = <<EOT\n\\$\r\r\nEOT\n", "\\$\r\r\n"],
+    ["two lines of it", "a = <<EOT\n$\r\r\n$\r\r\nEOT\n", "$\r\r\n$\r\r\n"],
+    // js-hcl2 keeps a <<- body as written (design.md, "Heredoc strip form").
+    ["the <<- form", "a = <<-EOT\n  $\r\r\n  EOT\n", "  $\r\r\n"],
+    [
+      "the <<- form, with a deeper line",
+      "a = <<-EOT\n    x\n  $\r\r\n  EOT\n",
+      "    x\n  $\r\r\n",
+    ],
+    ["CRLF line breaks", "a = <<EOT\r\n$\r\r\nEOT\r\n", "$\r\r\n"],
+    [
+      "a marker with blanks around it",
+      "a = <<EOT\n$\r\r\n  EOT  \n",
+      "$\r\r\n",
+    ],
+  ])("accepts %s and keeps the CR in the value", (_ctx, input, value) => {
+    expectAccepted(input);
+    expect(parse(input)).toEqual({ a: value });
+  });
+
+  it.each([
+    ["after an interpolation", "a = <<EOT\n${x}$\r\r\nEOT\n"],
+    ["in a heredoc in an interpolation", 'a = "${<<EOT\n$\r\r\nEOT\n}"\n'],
+  ])("accepts one %s", (_ctx, input) => {
+    expectAccepted(input);
+  });
+
+  it.each([
+    ["$$", "a = <<EOT\n$$\r\r\nEOT\n", [2, 3]],
+    ["%%", "a = <<EOT\n%%\r\r\nEOT\n", [2, 3]],
+    ["$%", "a = <<EOT\n$%\r\r\nEOT\n", [2, 3]],
+    ["$$$", "a = <<EOT\n$$$\r\r\nEOT\n", [2, 4]],
+    ["an escaped ${", "a = <<EOT\n$${\r\r\nEOT\n", [2, 4]],
+    ["text", "a = <<EOT\nx\r\r\nEOT\n", [2, 2]],
+    ["an interpolation", "a = <<EOT\n${x}\r\r\nEOT\n", [2, 5]],
+    ["$ and a space", "a = <<EOT\n$ \r\r\nEOT\n", [2, 3]],
+    ["$, then a CR before text", "a = <<EOT\n$\rx\nEOT\n", [2, 2]],
+    ["$, then a CR before the marker", "a = <<EOT\n$\rEOT\n", [2, 2]],
+    ["$, then a CR at the end of the file", "a = <<EOT\n$\r", [2, 2]],
+    ["$, then a CR before another $", "a = <<EOT\n$\r$\r\r\nEOT\n", [2, 2]],
+    ["$, then two CRs before text", "a = <<EOT\n$\r\rx\nEOT\n", [2, 3]],
+    [
+      "$, then two CRs before a line break",
+      "a = <<EOT\n$\r\r\r\nEOT\n",
+      [2, 3],
+    ],
+  ])("still rejects a lone CR after %s", (_ctx, input, at) => {
+    const err = expectRejected(input, /carriage return/);
+    expect([err.line, err.column]).toEqual(at);
+  });
+
+  it.each([
+    ['a = "$\r"\n', [1, 7]],
+    ['a = "%\r"\n', [1, 7]],
+    ['a = "x$\r"\n', [1, 8]],
+    ['a = "$\r\r\n"\n', [1, 7]],
+  ])("still rejects one in a quoted string: %j", (input, at) => {
+    const err = expectRejected(input, /invalid multi-line string/);
+    expect([err.line, err.column]).toEqual(at);
+  });
+});
+
 describe("identifier characters match hcl's Unicode 9.0 tables (item 7)", () => {
   it.each([
     ["ZWJ", "a\u200db = 1\n"],
