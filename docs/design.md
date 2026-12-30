@@ -659,29 +659,36 @@ By construction, `print(parseDocument(s).root) === s`.
   old value are dropped, and an attribute that ends a file with no final
   line break gets one. These line breaks follow the same CRLF rule as an
   insert, below.
+- One level of indent, wherever an edit adds one, is the file's own
+  step. For a multi-line value in a block, it is what the argument's
+  line adds to the block's line. Otherwise (a top-level argument, a
+  one-line block, an empty block) it is what the first statement on its
+  own line in a block adds to that block's line, from the first block
+  in the file where that is more. In a file with no such block, it is
+  two spaces, or a tab when the line it is added to is indented with
+  tabs. A line's indent is where the line starts: a block comment that
+  runs over lines and ends just before a statement does not change it.
 - If `path` does not exist, insert a new `AttributeNode` at the end of the
   enclosing body, with indentation matching the body's first existing
-  statement. In an empty block body it is one level past the block's own
-  line: two spaces, or a tab when that line's indent ends in a tab. A
-  newline is inserted before it so it does not fuse with the preceding
-  token. The line breaks around the new argument are CRLF when the
-  file's first line break is, LF otherwise. A multi-line value's own
-  line breaks (a long list or object, a heredoc) are always LF.
+  statement. In an empty block body it is one level past the block's
+  own line. A newline is inserted before it so it does not fuse with
+  the preceding token. The line breaks around the new argument are CRLF
+  when the file's first line break is, LF otherwise. A multi-line
+  value's own line breaks (a long list or object, a heredoc) are always
+  LF.
 - A multi-line list or object, inserted or replacing a value, is
   indented the way `terraform fmt` does it at any depth: each item one
   level past the argument's line (in a one-line block, the block's
-  line), and the closing bracket at that line's indent. A level is the
-  file's own step: what the argument's line adds to its block's line.
-  For a top-level argument or a one-line block, it is what the first
-  statement on its own line in a block adds to that block's line, from
-  the first block in the file where that is more. With neither, it is
-  two spaces, or a tab when the argument's line is indented with tabs.
-  A heredoc's body and closing marker are written as §8 says, and an
+  line), and the closing bracket at that line's indent. A heredoc's
+  body is written as given and its closing marker at column 0, at any
+  depth, since `terraform fmt` leaves heredoc lines alone (`stringify`
+  puts the marker at its attribute's indent instead, §8 rule 1). An
   `Expression`'s own lines are kept as they are (§8.1).
 - A block that opens and closes on one line (`b {}`, `b { a = 1 }`) can
   hold only that one argument, so inserting into it first splits it the
   way `terraform fmt` writes a block: a line break after `{`, the existing
-  argument on its own line, and `}` on its own line at the block's indent.
+  argument on its own line one level past the block's line, and `}` on
+  its own line at the block's indent.
   The blanks that padded the braces go; comments stay where they were.
   Replacing the value of a one-line block's argument leaves it on one
   line, unless the new value prints as a heredoc: a heredoc's closing
@@ -704,8 +711,9 @@ Rules:
    In a multi-line tuple or object, each item goes one level past the
    line the tuple or object starts on, and the closing bracket at that
    line's indent, at every nesting level, the way `terraform fmt`
-   indents. A heredoc's closing marker stays at its attribute's indent,
-   since fmt leaves heredoc lines alone.
+   indents. A heredoc's closing marker stays at its attribute's indent
+   (at column 0 for `Document.set`, §7.2), since fmt leaves heredoc
+   lines alone.
 2. **Blocks**: `label1 "label2" {\n  body\n}`. One space between labels; one
    space before `{`. Opening brace at end of header line; closing brace on
    its own line at the parent indent.

@@ -163,6 +163,7 @@ export class Document {
       const end = lastToken(attr.expression);
       if (end?.kind === TokenKind.HEREDOC_END) {
         endHeredocLine(
+          this.body,
           resolved.parentBody,
           resolved.parentBlock,
           attr,
@@ -467,10 +468,10 @@ function insertAttribute(
   const parts = body.parts as unknown as (AttributeNode | BlockNode | Token)[];
   let indentTrivia = detectBodyIndent(body) ?? "";
   if (block) {
-    const inner = innerIndent(block);
+    const inner = innerIndent(root, block);
     // A one-line block holds at most one statement, so after a split
     // the new one goes at the indent just given to that one.
-    indentTrivia = splitBlock(block, newline)
+    indentTrivia = splitBlock(block, newline, inner)
       ? inner
       : (detectBodyIndent(body) ?? inner);
   }
@@ -510,13 +511,13 @@ function insertAttribute(
 /**
  * Lay out a block that opens or closes on a line with other content
  * (`b {}`, `b { a = 1 }`) the way `terraform fmt` writes a block: a line
- * break after `{`, its statement on its own line one level deeper than
- * the block, and `}` on its own line at the block's indent. The blanks
- * that padded the braces go; comments stay. Does nothing to a block
- * already laid out that way. Returns true when the body started on the
- * `{` line.
+ * break after `{`, its statement on its own line at `inner` (see
+ * innerIndent), and `}` on its own line at the block's indent. The
+ * blanks that padded the braces go; comments stay. Does nothing to a
+ * block already laid out that way. Returns true when the body started
+ * on the `{` line.
  */
-function splitBlock(block: BlockNode, newline: string): boolean {
+function splitBlock(block: BlockNode, newline: string, inner: string): boolean {
   const body = block.body;
   const parts = body.parts as unknown as (AttributeNode | BlockNode | Token)[];
   const opensOnBraceLine = !isNewline(parts[0]);
@@ -531,7 +532,7 @@ function splitBlock(block: BlockNode, newline: string): boolean {
     const moved = isNode(parts[1]) ? firstToken(parts[1]) : undefined;
     if (moved) {
       mutateToken(moved, {
-        leadingTrivia: innerIndent(block) + moved.leadingTrivia.replace(/^[ \t]+/, ""),
+        leadingTrivia: inner + moved.leadingTrivia.replace(/^[ \t]+/, ""),
       });
     }
   }
@@ -545,7 +546,8 @@ function splitBlock(block: BlockNode, newline: string): boolean {
     }
     mutateToken(rbrace, {
       leadingTrivia:
-        lineIndent(firstToken(block)) + rbrace.leadingTrivia.replace(/^[ \t]+/, ""),
+        startIndent(firstToken(block)) +
+        rbrace.leadingTrivia.replace(/^[ \t]+/, ""),
     });
   }
   return opensOnBraceLine;
@@ -554,7 +556,8 @@ function splitBlock(block: BlockNode, newline: string): boolean {
 /**
  * Make the heredoc that ends `attr`'s value (`end` is its closing
  * marker) also end its line. `block` is the block whose body `body` is,
- * or null at the top level. A one-line block is split over lines first.
+ * or null at the top level, and `root` is the document root. A one-line
+ * block is split over lines first.
  * What followed the old value on that line, a comment, moves onto a
  * line of its own just above the attribute, at the attribute's indent:
  * `a = 1 # c` becomes `# c` then `a = <<EOT`. Blanks there are dropped.
@@ -566,6 +569,7 @@ function splitBlock(block: BlockNode, newline: string): boolean {
  * line of its own, so the tree matches a fresh parse of the output.
  */
 function endHeredocLine(
+  root: BodyNode,
   body: BodyNode,
   block: BlockNode | null,
   attr: AttributeNode,
@@ -592,7 +596,7 @@ function endHeredocLine(
   }
   // A heredoc's closing marker has to end its line, so a one-line block
   // can't hold one.
-  if (block) splitBlock(block, newline);
+  if (block) splitBlock(block, newline, innerIndent(root, block));
   const idx = parts.indexOf(attr);
   if (!isNewline(parts[idx + 1])) {
     parts.splice(idx + 1, 0, makeNewlineToken(newline));
@@ -681,10 +685,17 @@ function extraIndent(outer: string, inner: string): string {
   return inner.startsWith(outer) ? inner.slice(outer.length) : "";
 }
 
-/** One level past the block's own line: a tab if that line's indent ends in one. */
-function innerIndent(block: BlockNode): string {
-  const indent = lineIndent(firstToken(block));
-  return indent + (indent.endsWith("\t") ? "\t" : "  ");
+/**
+ * One level past `block`'s line, for an argument inserted into it when
+ * it is empty or on one line: the block's indent plus the file's step
+ * (see fileIndentStep). In a file with no step to find, a tab when the
+ * block's line is indented with tabs, else two spaces.
+ */
+function innerIndent(root: BodyNode, block: BlockNode): string {
+  const indent = startIndent(firstToken(block));
+  return (
+    indent + (fileIndentStep(root) ?? (indent.endsWith("\t") ? "\t" : "  "))
+  );
 }
 
 /**
