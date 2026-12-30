@@ -618,7 +618,9 @@ function closingBrace(block: BlockNode): Token {
 
 /**
  * The indent of the line `attr` starts on: its own, or in a one-line
- * block (`b { a = 1 }`), the block's.
+ * block (`b { a = 1 }`), the block's. A block comment before it that
+ * ends on that line does not count: the indent is where the comment
+ * starts, as `terraform fmt` sees it.
  */
 function argumentLineIndent(
   body: BodyNode,
@@ -627,9 +629,9 @@ function argumentLineIndent(
 ): string {
   const idx = body.parts.indexOf(attr);
   if (block && !isNewline(body.parts[idx - 1])) {
-    return lineIndent(firstToken(block));
+    return startIndent(firstToken(block));
   }
-  return lineIndent(firstToken(attr));
+  return startIndent(firstToken(attr));
 }
 
 /**
@@ -647,7 +649,7 @@ function indentStep(
   base: string,
 ): string {
   if (block) {
-    const step = extraIndent(lineIndent(firstToken(block)), base);
+    const step = extraIndent(startIndent(firstToken(block)), base);
     if (step) return step;
   }
   return fileIndentStep(root) ?? (base.endsWith("\t") ? "\t" : "  ");
@@ -663,8 +665,8 @@ function fileIndentStep(body: BodyNode): string | undefined {
     );
     if (own) {
       const step = extraIndent(
-        lineIndent(firstToken(block)),
-        lineIndent(firstToken(own)),
+        startIndent(firstToken(block)),
+        startIndent(firstToken(own)),
       );
       if (step) return step;
     }
@@ -744,6 +746,16 @@ function lineIndent(tok: Token | undefined): string {
   const trivia = tok.leadingTrivia;
   const lineStart = trivia.lastIndexOf("\n") + 1;
   return /^[ \t]*/.exec(trivia.slice(lineStart))![0];
+}
+
+/**
+ * The blanks at the start of the line where `tok`'s leading trivia
+ * starts. For a statement's first token, that is the statement's own
+ * line, or, when a block comment that runs over lines ends on the
+ * statement's line, the line that comment starts on.
+ */
+function startIndent(tok: Token | undefined): string {
+  return tok ? /^[ \t]*/.exec(tok.leadingTrivia)![0] : "";
 }
 
 function trimEndBlanks(s: string): string {
