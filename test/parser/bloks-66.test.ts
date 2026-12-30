@@ -280,6 +280,81 @@ describe("commas in an object (item 4)", () => {
   });
 });
 
+describe("one error for a broken object item, as in Terraform (item 4)", () => {
+  it.each([
+    [
+      "a comma at the start of the next line",
+      "a = {\n  b = 1\n  , c = 2\n}\nd = 3\n",
+      [3, 3],
+    ],
+    ["two commas", "a = { b = 1,, c = 2 }\nd = 3\n", [1, 13]],
+    ["two trailing commas", "a = { b = 1,, }\nd = 3\n", [1, 13]],
+    [
+      "a comma on its own line",
+      "a = {\n  b = 1\n  ,\n  c = 2\n}\nd = 3\n",
+      [3, 3],
+    ],
+    ["a comma first", "a = {, b = 1 }\nd = 3\n", [1, 6]],
+    ["only a comma", "a = {,}\nd = 3\n", [1, 6]],
+    ["only two commas", "a = {,,}\nd = 3\n", [1, 6]],
+    ["a comma alone on a line", "a = {\n  ,\n}\nd = 3\n", [2, 3]],
+    ["more commas on later lines", "a = {,, b = 1\n,c = 2\n}\nd = 3\n", [1, 6]],
+    [
+      "a nested object after it",
+      "a = { b = 1,, c = { d = 1 } e = 2 }\nd = 3\n",
+      [1, 13],
+    ],
+    ["brackets after it", "a = {, b = [1, {c = 2}] }\nd = 3\n", [1, 6]],
+    [
+      "a heredoc holding a brace after it",
+      "a = {, k = <<EOT\n}\nEOT\n}\nd = 3\n",
+      [1, 6],
+    ],
+    ["an object in a tuple", "a = [{, ]\nd = 3\n", [1, 7]],
+    ["an object in a call", "a = f({, 1})\nd = 3\n", [1, 8]],
+    [
+      "an object in an interpolation",
+      'a = "${ {b = 1,, c = 2} }"\nd = 3\n',
+      [1, 16],
+    ],
+    ["an object in a block", "x {\n  a = {,\n  }\n}\nd = 3\n", [2, 8]],
+  ])("reports %s once", (_ctx, input, at) => {
+    expect(errorsOf(input).map((e) => [e.line, e.column, e.message])).toEqual([
+      [...at, "expected expression, got COMMA"],
+    ]);
+  });
+
+  it("reads the arguments after the object", () => {
+    const input = "a = {\n  b = 1\n  , c = 2\n}\nd = 3\n";
+    const result = parseCst(new SourceFile(input), { bail: false });
+    expect(result.body.attributes.map((a) => a.name)).toEqual(["a", "d"]);
+  });
+
+  it("still reports a character Terraform cannot read in the skipped part", () => {
+    const errors = errorsOf("a = { b = 1,, c = @ }\nd = 3\n");
+    expect(errors.map((e) => [e.line, e.column])).toEqual([
+      [1, 13],
+      [1, 19],
+    ]);
+    expect(errors[1]!.message).toMatch(/unexpected character/);
+  });
+
+  it.each([
+    ["on one line", "a = { b = 1 c = 2 }\nd = 3\n", [1, 13]],
+    [
+      "on a later line",
+      "a = {\n  b = 1\n  c = 2 d = 3\n  e = 4\n}\nf = 5\n",
+      [3, 9],
+    ],
+  ])("reports a missing separator %s once", (_ctx, input, at) => {
+    const errors = errorsOf(input);
+    expect(errors.map((e) => [e.line, e.column])).toEqual([at]);
+    expect(errors[0]!.message).toMatch(
+      /^expected ',' or newline between object items/,
+    );
+  });
+});
+
 describe("a block header with '=' after its labels (item 5)", () => {
   it("reports Terraform's error and keeps the next line out of the block", () => {
     const input = 'b "x" = 1\nc = 2\n';
