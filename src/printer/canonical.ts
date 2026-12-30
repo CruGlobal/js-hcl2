@@ -271,12 +271,16 @@ interface PrintedItem {
  * so trivia before the first token and after the last is trimmed.
  * Also reports whether the expression ends with a heredoc's closing
  * marker, which has to end its line.
+ *
+ * `.source` never ends in a line break, and a closing marker only
+ * closes a heredoc when a line break follows it (as in Go), so the
+ * text is lexed with one added. Offsets still index into `.source`.
  */
 function inlineExpression(expr: Expression): PrintedItem {
   const source = expr.source;
   let first: Token | undefined;
   let last: Token | undefined;
-  for (const token of lex(new SourceFile(source))) {
+  for (const token of lex(new SourceFile(`${source}\n`))) {
     if (token.kind === TokenKind.NEWLINE || token.kind === TokenKind.EOF) {
       continue;
     }
