@@ -445,3 +445,46 @@ describe("BLOKS-79 review: a heredoc Expression with a lexer that matches Go", (
     );
   });
 });
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Review: trailingNewline false when the output ends with a heredoc
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("BLOKS-79 review: trailingNewline false after a heredoc", () => {
+  const noNewline = { trailingNewline: false };
+
+  it("keeps the line break after a closing marker that ends the output", () => {
+    expect(stringify({ x: "a\nb\nc\nd\n" }, noNewline)).toBe(
+      "x = <<EOT\na\nb\nc\nd\nEOT\n",
+    );
+  });
+
+  it("keeps it after an Expression that ends with a heredoc", () => {
+    const e = expr("<<EOT\n${a}\nEOT\n");
+    expect(stringify({ y: 1, x: e }, noNewline)).toBe(
+      "y = 1\nx = <<EOT\n${a}\nEOT\n",
+    );
+  });
+
+  it("keeps it when the keys after the heredoc are left out", () => {
+    const v = { x: "a\nb\nc\nd\n", y: 1, z: undefined };
+    expect(
+      stringify(v as unknown as Value, {
+        ...noNewline,
+        replacer: (k, val) => (k === "y" ? undefined : val),
+      }),
+    ).toBe("x = <<EOT\na\nb\nc\nd\nEOT\n");
+  });
+
+  it("still drops it when something else ends the output", () => {
+    expect(stringify({ x: "a\nb\nc\nd\n", y: 1 }, noNewline)).toBe(
+      "x = <<EOT\na\nb\nc\nd\nEOT\ny = 1",
+    );
+    expect(stringify({ b: { x: "a\nb\nc\nd\n" } }, noNewline)).toBe(
+      "b {\n  x = <<EOT\na\nb\nc\nd\n  EOT\n}",
+    );
+    expect(stringify({ x: ["a\nb\nc\nd\n"] }, noNewline)).toBe(
+      'x = ["a\\nb\\nc\\nd\\n"]',
+    );
+  });
+});
