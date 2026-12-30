@@ -979,7 +979,7 @@ export class Lexer {
    * at the very end of the file does not close it, and Terraform reports
    * the heredoc as unterminated.
    *
-   * Both `<<` and `<<-` permit white space around the close marker —
+   * Both `<<` and `<<-` permit white space around the close marker;
    * `<<-` additionally strips that common prefix from the body lines
    * during value evaluation, but at the lexer level the matching rules
    * are identical. The hashicorp/hcl specsuite fixture `heredoc.hcl`
