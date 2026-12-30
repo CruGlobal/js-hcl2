@@ -146,29 +146,34 @@ export class Document {
     // Inserted line breaks match the file's: CRLF if its first line
     // break is CRLF, LF otherwise.
     const newline = /\r?\n/.exec(this.source.text)?.[0] ?? "\n";
+    // The file's indent step. Finding it can walk the whole file, so it
+    // is found only when needed (a value that spans lines, an argument
+    // put into an empty or one-line block), and at most once per edit.
+    const fileStep = once(() => fileIndentStep(this.body));
     const resolved = resolve(this.body, segs);
     if (resolved && resolved.node.kind === "Attribute") {
       const attr = resolved.node;
+      const block = resolved.parentBlock;
       const base = argumentLineIndent(
         resolved.parentBody,
-        resolved.parentBlock,
-        attr,
+        block,
+        resolved.indexInParts,
       );
       replaceAttributeValue(attr, value, {
         base,
-        step: indentStep(this.body, resolved.parentBlock, base),
+        step: once(() => indentStep(block, base, fileStep)),
       });
       // A heredoc's closing marker has to end its line, so a one-line
       // block can't hold one, and nothing else can follow it there.
       const end = lastToken(attr.expression);
       if (end?.kind === TokenKind.HEREDOC_END) {
         endHeredocLine(
-          this.body,
           resolved.parentBody,
-          resolved.parentBlock,
+          block,
           attr,
           end,
           newline,
+          fileStep,
         );
       }
       return;
@@ -187,7 +192,14 @@ export class Document {
         throw new Error(`set() could not locate parent body for path ${JSON.stringify(segs)}`);
       }
     }
-    insertAttribute(this.body, block, newName, value, newline);
+    insertAttribute(
+      block?.body ?? this.body,
+      block,
+      newName,
+      value,
+      newline,
+      fileStep,
+    );
   }
 
   /**
@@ -447,33 +459,34 @@ function parseExpressionStandalone(text: string): ExprNode {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Append a new attribute to the end of `block`'s body, or (when `block`
- * is null) of `root`, the document root. Indentation is copied from the
- * body's existing statements; if none exist, it is one level past the
- * block's own line. The new entry is preceded by a NEWLINE so it does
- * not merge with the previous statement.
+ * Append a new attribute to the end of `body`, which is `block`'s body
+ * or (when `block` is null) the document root. Indentation is copied
+ * from the body's existing statements; if none exist, it is one level
+ * past the block's own line (see innerIndent). The new entry is
+ * preceded by a NEWLINE so it does not merge with the previous
+ * statement. `fileStep` gives the file's indent step.
  *
  * A block that opens and closes on one line (`b {}`, `b { a = 1 }`) is
  * split over lines first: HCL allows at most one argument in a one-line
  * block, and only when it closes on that line.
  */
 function insertAttribute(
-  root: BodyNode,
+  body: BodyNode,
   block: BlockNode | null,
   name: string,
   value: Value,
   newline: string,
+  fileStep: FileStep,
 ): void {
-  const body = block?.body ?? root;
   const parts = body.parts as unknown as (AttributeNode | BlockNode | Token)[];
   let indentTrivia = detectBodyIndent(body) ?? "";
   if (block) {
-    const inner = innerIndent(root, block);
+    const inner = once(() => innerIndent(block, fileStep));
     // A one-line block holds at most one statement, so after a split
     // the new one goes at the indent just given to that one.
     indentTrivia = splitBlock(block, newline, inner)
-      ? inner
-      : (detectBodyIndent(body) ?? inner);
+      ? inner()
+      : (detectBodyIndent(body) ?? inner());
   }
 
   // Build the attribute source directly: `name = <expr>`. Using
@@ -481,8 +494,9 @@ function insertAttribute(
   // rather than letting the body-level block-vs-attribute policy kick
   // in and emit them as blocks.
   const keyText = isValidIdentifier(name) ? name : JSON.stringify(name);
-  const step = indentStep(root, block, indentTrivia);
-  const exprText = stringifyExpression(value, {}, { base: indentTrivia, step });
+  const base = indentTrivia;
+  const step = once(() => indentStep(block, base, fileStep));
+  const exprText = stringifyExpression(value, {}, { base, step });
   const attrSource = `${keyText} = ${exprText}`;
   const scaffolded = `${attrSource}\n`;
   const parsed = parseBody(new SourceFile(scaffolded), { bail: true });
@@ -511,14 +525,18 @@ function insertAttribute(
 /**
  * Lay out a block that opens or closes on a line with other content
  * (`b {}`, `b { a = 1 }`) the way `terraform fmt` writes a block: a line
- * break after `{`, its statement on its own line at `inner` (see
- * innerIndent), and `}` on its own line at the block's indent. The
- * blanks that padded the braces go; comments stay. The statement's later
- * lines move in with it (see indentLaterLines). Does nothing to a block
- * already laid out that way. Returns true when the body started on the
- * `{` line.
+ * break after `{`, its statement on its own line at the indent `inner`
+ * gives (see innerIndent), and `}` on its own line at the block's
+ * indent. The blanks that padded the braces go; comments stay. The
+ * statement's later lines move in with it (see indentLaterLines). Does
+ * nothing to a block already laid out that way. Returns true when the
+ * body started on the `{` line.
  */
-function splitBlock(block: BlockNode, newline: string, inner: string): boolean {
+function splitBlock(
+  block: BlockNode,
+  newline: string,
+  inner: () => string,
+): boolean {
   const body = block.body;
   const parts = body.parts as unknown as (AttributeNode | BlockNode | Token)[];
   const opensOnBraceLine = !isNewline(parts[0]);
@@ -534,11 +552,11 @@ function splitBlock(block: BlockNode, newline: string, inner: string): boolean {
     const moved = isNode(stmt) ? firstToken(stmt) : undefined;
     if (moved) {
       mutateToken(moved, {
-        leadingTrivia: inner + moved.leadingTrivia.replace(/^[ \t]+/, ""),
+        leadingTrivia: inner() + moved.leadingTrivia.replace(/^[ \t]+/, ""),
       });
     }
     if (isAttribute(stmt)) {
-      const delta = extraIndent(startIndent(firstToken(block)), inner);
+      const delta = extraIndent(startIndent(firstToken(block)), inner());
       indentLaterLines(stmt, delta);
     }
   }
@@ -562,8 +580,8 @@ function splitBlock(block: BlockNode, newline: string, inner: string): boolean {
 /**
  * Make the heredoc that ends `attr`'s value (`end` is its closing
  * marker) also end its line. `block` is the block whose body `body` is,
- * or null at the top level, and `root` is the document root. A one-line
- * block is split over lines first.
+ * or null at the top level. A one-line block is split over lines first,
+ * with `fileStep` giving the file's indent step.
  * What followed the old value on that line, a comment, moves onto a
  * line of its own just above the attribute, at the attribute's indent:
  * `a = 1 # c` becomes `# c` then `a = <<EOT`. Blanks there are dropped.
@@ -575,12 +593,12 @@ function splitBlock(block: BlockNode, newline: string, inner: string): boolean {
  * line of its own, so the tree matches a fresh parse of the output.
  */
 function endHeredocLine(
-  root: BodyNode,
   body: BodyNode,
   block: BlockNode | null,
   attr: AttributeNode,
   end: Token,
   newline: string,
+  fileStep: FileStep,
 ): void {
   const parts = body.parts as unknown as (AttributeNode | BlockNode | Token)[];
   let rest = end.trailingTrivia;
@@ -602,7 +620,7 @@ function endHeredocLine(
   }
   // A heredoc's closing marker has to end its line, so a one-line block
   // can't hold one.
-  if (block) splitBlock(block, newline, innerIndent(root, block));
+  if (block) splitBlock(block, newline, () => innerIndent(block, fileStep));
   const idx = parts.indexOf(attr);
   if (!isNewline(parts[idx + 1])) {
     parts.splice(idx + 1, 0, makeNewlineToken(newline));
@@ -717,49 +735,56 @@ function closingBrace(block: BlockNode): Token {
 }
 
 /**
- * The indent of the line `attr` starts on: its own, or in a one-line
- * block (`b { a = 1 }`), the block's. A block comment before it that
- * ends on that line does not count: the indent is where the comment
- * starts, as `terraform fmt` sees it.
+ * The indent of the line that `body.parts[idx]`, an argument, starts
+ * on: its own, or in a one-line block (`b { a = 1 }`), the block's. A
+ * block comment before it that ends on that line does not count: the
+ * indent is where the comment starts, as `terraform fmt` sees it.
  */
 function argumentLineIndent(
   body: BodyNode,
   block: BlockNode | null,
-  attr: AttributeNode,
+  idx: number,
 ): string {
-  const idx = body.parts.indexOf(attr);
   if (block && !isNewline(body.parts[idx - 1])) {
     return startIndent(firstToken(block));
   }
-  return startIndent(firstToken(attr));
+  return startIndent(firstToken(body.parts[idx]!));
 }
 
 /**
  * One indent level in this file, for the lines of a multi-line value
  * whose argument's line is indented `base`: what that line adds to the
  * line of `block`, the block that holds it. Failing that (a top-level
- * argument, a one-line block), what the first statement on its own
- * line in a block adds to the block's line, for the first block in the
- * file where that is more. Failing that, two spaces, or a tab when
- * `base` ends in one.
+ * argument, a one-line block), the file's step that `fileStep` gives.
+ * Failing that, two spaces, or a tab when `base` ends in one.
  */
 function indentStep(
-  root: BodyNode,
   block: BlockNode | null,
   base: string,
+  fileStep: FileStep,
 ): string {
   if (block) {
     const step = extraIndent(startIndent(firstToken(block)), base);
     if (step) return step;
   }
-  return fileIndentStep(root) ?? (base.endsWith("\t") ? "\t" : "  ");
+  return fileStep() ?? (base.endsWith("\t") ? "\t" : "  ");
 }
 
-/** See indentStep. */
+/** Gives the file's indent step (see fileIndentStep), if it has one. */
+type FileStep = () => string | undefined;
+
+/**
+ * The file's indent step: what the first statement on its own line in a
+ * block adds to the block's line, for the first block in the file, in
+ * order and depth first, where that is more. Undefined when no block has
+ * one.
+ */
 function fileIndentStep(body: BodyNode): string | undefined {
   for (const block of body.parts) {
     if (!isBlock(block)) continue;
     const parts = block.body.parts;
+    // A body that starts on the `{` line holds one argument, no more.
+    if (!isNewline(parts[0])) continue;
     const own = parts.find(
       (p, i) => (isAttribute(p) || isBlock(p)) && isNewline(parts[i - 1]),
     );
@@ -787,11 +812,15 @@ function extraIndent(outer: string, inner: string): string {
  * (see fileIndentStep). In a file with no step to find, a tab when the
  * block's line is indented with tabs, else two spaces.
  */
-function innerIndent(root: BodyNode, block: BlockNode): string {
+function innerIndent(block: BlockNode, fileStep: FileStep): string {
   const indent = startIndent(firstToken(block));
-  return (
-    indent + (fileIndentStep(root) ?? (indent.endsWith("\t") ? "\t" : "  "))
-  );
+  return indent + (fileStep() ?? (indent.endsWith("\t") ? "\t" : "  "));
+}
+
+/** `f`, run at most once: later calls give its first result. */
+function once<T>(f: () => T): () => T {
+  let box: { value: T } | undefined;
+  return () => (box ??= { value: f() }).value;
 }
 
 /**

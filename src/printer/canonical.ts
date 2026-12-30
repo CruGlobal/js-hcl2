@@ -95,11 +95,13 @@ export interface ResolvedStringifyOptions {
 /**
  * How Document.set indents the lines a multi-line value adds: a line at
  * nesting level n gets `base` (the indent of the argument's line), then
- * `step` (the file's own step) n times. Levels count from 0.
+ * the file's own step n times. Levels count from 0. `step` gives the
+ * step, and is called only when a value spans lines, since finding it
+ * can walk the whole file.
  */
 export interface LineIndent {
   readonly base: string;
-  readonly step: string;
+  readonly step: () => string;
 }
 
 const DEFAULTS = {
@@ -729,7 +731,7 @@ function indent(depth: number, opts: ResolvedStringifyOptions): string {
  */
 function lineIndent(level: number, opts: ResolvedStringifyOptions): string {
   const lines = opts.lines;
-  return lines ? lines.base + lines.step.repeat(level) : indent(level, opts);
+  return lines ? lines.base + lines.step().repeat(level) : indent(level, opts);
 }
 
 function countOccurrences(s: string, needle: string): number {
