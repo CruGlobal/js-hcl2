@@ -28,7 +28,7 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import hcl2JsonParser from "hcl2-json-parser";
 interface Hcl2JsonParser {
@@ -185,7 +185,7 @@ describe("property: escape handling agrees with hcl2-json-parser", () => {
 
   it("accepts and rejects the same strings over 300 generated inputs", async () => {
     await fc.assert(
-      fc.asyncProperty(source, async (src) => {
+      fc.property(source, async (src) => {
         const theirs = await runTheirs(src);
         const ours = runOurs(src);
         expect(
