@@ -271,7 +271,11 @@ Grouped to match the HCL2 spec:
   scanner rule `(ID_Start | '_') (ID_Continue | '-')*`: UAX #31 plus a
   leading `_` and a continuing `-`. The prose spec leaves out the `_`, but
   the reference scanner (and so Terraform) accepts it, for example
-  `aws_route53_record._46fe` or `for _, v in xs`.
+  `aws_route53_record._46fe` or `for _, v in xs`. `ID_Start` and
+  `ID_Continue` come from Unicode 9.0.0, the version hashicorp/hcl builds
+  its scanner tables from, not the latest Unicode: a newer version would
+  accept characters Terraform rejects, such as ZWJ and ZWNJ (U+200D,
+  U+200C, `ID_Continue` since Unicode 15.1) and letters added after 9.0.
 - **Punctuation**: `LBRACE`, `RBRACE`, `LBRACK`, `RBRACK`, `LPAREN`,
   `RPAREN`, `COMMA`, `DOT`, `ELLIPSIS`, `COLON`, `DOUBLE_COLON` (`::`,
   always one token, as in HCL's scanner; `:::` is `::` then `:`),

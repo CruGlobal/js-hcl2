@@ -24,8 +24,8 @@ function linearContains(ranges: Uint32Array, cp: number): boolean {
 }
 
 describe("unicode tables", () => {
-  it("declares the pinned Unicode version", () => {
-    expect(UNICODE_VERSION).toBe("16.0.0");
+  it("declares the pinned Unicode version, the one hashicorp/hcl uses", () => {
+    expect(UNICODE_VERSION).toBe("9.0.0");
   });
 
   it("emits ranges as Uint32Array with even length", () => {
