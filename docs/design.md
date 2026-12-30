@@ -154,7 +154,11 @@ interface StringifyOptions {
   indent?: number;
   /** Preferred quote style for strings. Default: "double". */
   quotes?: "double";
-  /** If true, emit a trailing newline. Default: true. */
+  /**
+   * If true, emit a trailing newline. Default: true. If false, the
+   * final line break is dropped, except after a heredoc's closing
+   * marker, which must end its line.
+   */
   trailingNewline?: boolean;
   /** Sort object keys alphabetically. Default: false (preserves insertion order). */
   sortKeys?: boolean;

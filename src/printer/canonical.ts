@@ -51,7 +51,11 @@ import { isExpression } from "../value.js";
 export interface StringifyOptions {
   /** Spaces per indent level. Default: 2. Tabs are never emitted. */
   indent?: number;
-  /** Emit a trailing newline at EOF. Default: true. */
+  /**
+   * Emit a trailing newline at EOF. Default: true. When false, the
+   * final line break is still kept after a heredoc's closing marker,
+   * which must end its line.
+   */
   trailingNewline?: boolean;
   /** Sort object/block-body keys alphabetically. Default: false. */
   sortKeys?: boolean;
@@ -107,11 +111,13 @@ export function stringify(
   }
 
   const out: string[] = [];
-  printBody(root, 0, opts, out);
+  const endsWithHeredoc = printBody(root, 0, opts, out);
   let text = out.join("");
 
-  // Guarantee (or suppress) a trailing newline, depending on option.
-  if (opts.trailingNewline) {
+  // Guarantee (or suppress) a trailing newline, depending on option. A
+  // heredoc's closing marker must end its line, so it keeps its line
+  // break either way.
+  if (opts.trailingNewline || endsWithHeredoc) {
     if (!text.endsWith("\n")) text += "\n";
   } else if (text.endsWith("\n")) {
     text = text.slice(0, -1);
@@ -123,17 +129,23 @@ export function stringify(
 // Body and statement emission
 // ─────────────────────────────────────────────────────────────────────────────
 
+/**
+ * Print every entry of a body. Returns whether the last line printed
+ * is a heredoc's closing marker, which must keep its line break.
+ */
 function printBody(
   obj: Record<string, Value>,
   depth: number,
   opts: ResolvedStringifyOptions,
   out: string[],
-): void {
+): boolean {
+  let endsWithHeredoc = false;
   for (const key of orderedKeys(obj, opts)) {
     const value = obj[key];
     if (value === undefined) continue;
-    printBodyEntry(key, value, depth, opts, out);
+    endsWithHeredoc = printBodyEntry(key, value, depth, opts, out);
   }
+  return endsWithHeredoc;
 }
 
 function printBodyEntry(
@@ -142,7 +154,7 @@ function printBodyEntry(
   depth: number,
   opts: ResolvedStringifyOptions,
   out: string[],
-): void {
+): boolean {
   // Attribute and block names can't be quoted. Only the root can get
   // here with another key: a block body is used only when all its keys
   // are identifiers.
@@ -154,9 +166,9 @@ function printBodyEntry(
   }
   if (canEmitAsBlocks(value)) {
     emitAsBlocks(key, [], value, depth, opts, out);
-    return;
+    return false;
   }
-  emitAttribute(key, value, depth, opts, out);
+  return emitAttribute(key, value, depth, opts, out);
 }
 
 /**
@@ -211,16 +223,18 @@ function emitBlockShell(
   out.push(`${prefix}}\n`);
 }
 
+/** Returns whether the value ends with a heredoc's closing marker. */
 function emitAttribute(
   key: string,
   value: Value,
   depth: number,
   opts: ResolvedStringifyOptions,
   out: string[],
-): void {
+): boolean {
   const prefix = indent(depth, opts);
-  const valueText = printValueExpression(value, depth, opts);
-  out.push(`${prefix}${key} = ${valueText}\n`);
+  const printed = printAttributeValue(value, depth, opts);
+  out.push(`${prefix}${key} = ${printed.text}\n`);
+  return printed.endsWithHeredoc;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -263,21 +277,62 @@ interface PrintedItem {
   readonly endsWithHeredoc: boolean;
 }
 
+/** A body attribute's value. */
+function printAttributeValue(
+  value: Value,
+  depth: number,
+  opts: ResolvedStringifyOptions,
+): PrintedItem {
+  if (isExpression(value)) return lineExpression(value);
+  const text = printValueExpression(value, depth, opts);
+  // printString writes either a quoted string or a heredoc.
+  return {
+    text,
+    endsWithHeredoc: typeof value === "string" && text.startsWith("<<"),
+  };
+}
+
+/**
+ * An Expression's text for a place where it ends its line: `.source`
+ * verbatim (see printExpressionWrapper).
+ */
+function lineExpression(expr: Expression): PrintedItem {
+  return {
+    text: expr.source,
+    endsWithHeredoc: scanExpression(expr.source).endsWithHeredoc,
+  };
+}
+
 /**
  * An Expression's text for a place where more text follows on its line
  * (a tuple item or an object-literal value). `.source` keeps the
  * same-line comment after the expression (it is the trailing trivia of
  * its last token), and that comment would hide the rest of the line,
  * so trivia before the first token and after the last is trimmed.
- * Also reports whether the expression ends with a heredoc's closing
- * marker, which has to end its line.
- *
+ */
+function inlineExpression(expr: Expression): PrintedItem {
+  const span = scanExpression(expr.source);
+  return {
+    text: expr.source.slice(span.start, span.end),
+    endsWithHeredoc: span.endsWithHeredoc,
+  };
+}
+
+/** Where an Expression's tokens start and end in its `.source`. */
+interface ExpressionSpan {
+  readonly start: number;
+  readonly end: number;
+  /** Whether the last token is a heredoc's closing marker. */
+  readonly endsWithHeredoc: boolean;
+}
+
+/**
+ * Lex an Expression's `.source` to find its first and last tokens.
  * `.source` never ends in a line break, and a closing marker only
  * closes a heredoc when a line break follows it (as in Go), so the
  * text is lexed with one added. Offsets still index into `.source`.
  */
-function inlineExpression(expr: Expression): PrintedItem {
-  const source = expr.source;
+function scanExpression(source: string): ExpressionSpan {
   let first: Token | undefined;
   let last: Token | undefined;
   for (const token of lex(new SourceFile(`${source}\n`))) {
@@ -287,9 +342,12 @@ function inlineExpression(expr: Expression): PrintedItem {
     first ??= token;
     last = token;
   }
-  if (!first || !last) return { text: source, endsWithHeredoc: false };
+  if (!first || !last) {
+    return { start: 0, end: source.length, endsWithHeredoc: false };
+  }
   return {
-    text: source.slice(first.range.start.offset, last.range.end.offset),
+    start: first.range.start.offset,
+    end: Math.min(last.range.end.offset, source.length),
     endsWithHeredoc: last.kind === TokenKind.HEREDOC_END,
   };
 }
