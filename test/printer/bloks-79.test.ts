@@ -16,7 +16,7 @@
  *      not allowed.
  */
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   exprToValue,
   isExpression,
@@ -25,6 +25,10 @@ import {
   stringify,
 } from "../../src/index.js";
 import type { Expression, TupleNode, Value } from "../../src/index.js";
+import type * as LexerModule from "../../src/lexer/lexer.js";
+import type * as PrinterModule from "../../src/printer/canonical.js";
+import { TokenKind } from "../../src/lexer/token.js";
+import type { SourceFile } from "../../src/source.js";
 
 /** Drop the AST so Values with Expressions compare by kind and source. */
 function normalize(v: Value): unknown {
@@ -392,5 +396,52 @@ describe("BLOKS-79 extra: a string with a lone CR", () => {
   it("keeps CRLF strings as heredocs that read back", () => {
     const v = { x: "a\r\nb\r\nc\r\n" };
     expect(parse(stringify(v))).toEqual(v);
+  });
+});
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Review: a heredoc Expression with a lexer that matches Go
+// ─────────────────────────────────────────────────────────────────────────────
+
+describe("BLOKS-79 review: a heredoc Expression with a lexer that matches Go", () => {
+  afterEach(() => {
+    vi.doUnmock("../../src/lexer/lexer.js");
+    vi.resetModules();
+  });
+
+  // Go only closes a heredoc at a line break, and js-hcl2's lexer does
+  // the same once BLOKS-66 lands. `.source` never ends in a line break,
+  // so this stands in a lexer with Go's rule: a closing marker at the
+  // very end of the text is read as heredoc text, not as the marker.
+  async function printerWithGoHeredocRule(): Promise<typeof PrinterModule> {
+    vi.resetModules();
+    vi.doMock("../../src/lexer/lexer.js", async (importOriginal) => {
+      const actual = await importOriginal<typeof LexerModule>();
+      return {
+        ...actual,
+        lex: (source: SourceFile) =>
+          actual
+            .lex(source)
+            .map((t) =>
+              t.kind === TokenKind.HEREDOC_END &&
+              t.range.end.offset === source.text.length
+                ? { ...t, kind: TokenKind.QUOTED_LIT }
+                : t,
+            ),
+      };
+    });
+    return import("../../src/printer/canonical.js");
+  }
+
+  it("still puts the comma on its own line after the closing marker", async () => {
+    const printer = await printerWithGoHeredocRule();
+    const e = expr("<<EOT\n${a}\nb\nEOT\n");
+    expect(printer.stringify({ y: [e, "z"] })).toBe(
+      'y = [\n  <<EOT\n${a}\nb\nEOT\n  ,\n  "z",\n]\n',
+    );
+    const last = expr("<<-EOT\n  ${a}\n  EOT\n");
+    expect(printer.stringify({ y: [1, last] })).toBe(
+      "y = [\n  1,\n  <<-EOT\n  ${a}\n  EOT\n  ,\n]\n",
+    );
   });
 });
