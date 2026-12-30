@@ -138,8 +138,13 @@ export class Document {
       // block can't hold one, and nothing else can follow it there.
       const end = lastToken(attr.expression);
       if (end?.kind === TokenKind.HEREDOC_END) {
-        if (resolved.parentBlock) splitBlock(resolved.parentBlock, newline);
-        endHeredocLine(resolved.parentBody, attr, end, newline);
+        endHeredocLine(
+          resolved.parentBody,
+          resolved.parentBlock,
+          attr,
+          end,
+          newline,
+        );
       }
       return;
     }
@@ -517,11 +522,13 @@ function splitBlock(block: BlockNode, newline: string): boolean {
 
 /**
  * Make the heredoc that ends `attr`'s value (`end` is its closing
- * marker) also end its line. What followed the old value on that line,
- * a comment, moves onto a line of its own just above the attribute, at
- * the attribute's indent: `a = 1 # c` becomes `# c` then `a = <<EOT`.
- * Blanks there are dropped. If nothing ends the line (the attribute ends
- * a file with no final line break), a line break is added.
+ * marker) also end its line. `block` is the block whose body `body` is,
+ * or null at the top level. A one-line block is split over lines first.
+ * What followed the old value on that line, a comment, moves onto a
+ * line of its own just above the attribute, at the attribute's indent:
+ * `a = 1 # c` becomes `# c` then `a = <<EOT`. Blanks there are dropped.
+ * If nothing ends the line (the attribute ends a file with no final line
+ * break), a line break is added.
  *
  * The moved comment becomes the leading trivia of the NEWLINE token
  * that ends its new line, which is how the lexer reads a comment on a
@@ -529,25 +536,36 @@ function splitBlock(block: BlockNode, newline: string): boolean {
  */
 function endHeredocLine(
   body: BodyNode,
+  block: BlockNode | null,
   attr: AttributeNode,
   end: Token,
   newline: string,
 ): void {
   const parts = body.parts as unknown as (AttributeNode | BlockNode | Token)[];
-  const idx = parts.indexOf(attr);
-  const next = parts[idx + 1];
   let rest = end.trailingTrivia;
   mutateToken(end, { trailingTrivia: "" });
   // A block comment that starts on this line but ends on a later one is
-  // not trailing trivia: it leads the next token, the line break or EOF.
+  // not trailing trivia: it leads the next token. That is the line break
+  // or EOF, or in a one-line block, where nothing follows the attribute
+  // in its body, the `}`. Take it before the split, which would leave it
+  // in front of the `}`.
+  const next = parts[parts.indexOf(attr) + 1] ?? (block && closingBrace(block));
   if (
     isTokenLike(next) &&
-    (next.kind === TokenKind.NEWLINE || next.kind === TokenKind.EOF)
+    (next.kind === TokenKind.NEWLINE ||
+      next.kind === TokenKind.EOF ||
+      next.kind === TokenKind.RBRACE)
   ) {
     rest += next.leadingTrivia;
     mutateToken(next, { leadingTrivia: "" });
   }
-  if (!isNewline(next)) parts.splice(idx + 1, 0, makeNewlineToken(newline));
+  // A heredoc's closing marker has to end its line, so a one-line block
+  // can't hold one.
+  if (block) splitBlock(block, newline);
+  const idx = parts.indexOf(attr);
+  if (!isNewline(parts[idx + 1])) {
+    parts.splice(idx + 1, 0, makeNewlineToken(newline));
+  }
   // A line comment at the end of a file with no final line break keeps
   // a lone CR (it is not a line break). It goes with the blanks, so the
   // moved line ends in just the file's line break, as a fresh parse
@@ -560,6 +578,11 @@ function endHeredocLine(
     });
     parts.splice(idx, 0, line);
   }
+}
+
+/** The `}` that closes `block`. */
+function closingBrace(block: BlockNode): Token {
+  return block.parts[block.parts.indexOf(block.body) + 1] as Token;
 }
 
 /** One level past the block's own line: a tab if that line's indent ends in one. */
