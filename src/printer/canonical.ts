@@ -83,16 +83,19 @@ export interface ResolvedStringifyOptions {
   readonly trailingNewline: boolean;
   readonly sortKeys: boolean;
   readonly replacer: ((key: string, value: unknown) => unknown) | undefined;
-  /** How the lines a multi-line value adds are indented. */
-  readonly lines: LineIndent;
+  /**
+   * How the lines a multi-line value adds are indented. stringify gives
+   * none: a line at nesting level n then gets the indent of a body at
+   * depth n, and levels count from the depth of the body that holds the
+   * attribute.
+   */
+  readonly lines: LineIndent | undefined;
 }
 
 /**
- * How the lines a multi-line value adds are indented: a line at nesting
- * level n gets `base`, then `step` n times. stringify uses "" and
- * `indent` spaces, and counts levels from the depth of the body that
- * holds the attribute. Document.set passes the indent of the argument's
- * line and the file's own step, and counts levels from 0.
+ * How Document.set indents the lines a multi-line value adds: a line at
+ * nesting level n gets `base` (the indent of the argument's line), then
+ * `step` (the file's own step) n times. Levels count from 0.
  */
 export interface LineIndent {
   readonly base: string;
@@ -612,13 +615,12 @@ function resolveOptions(
   options: StringifyOptions,
   lines?: LineIndent,
 ): ResolvedStringifyOptions {
-  const indentWidth = options.indent ?? DEFAULTS.indent;
   return {
-    indent: indentWidth,
+    indent: options.indent ?? DEFAULTS.indent,
     trailingNewline: options.trailingNewline ?? DEFAULTS.trailingNewline,
     sortKeys: options.sortKeys ?? DEFAULTS.sortKeys,
     replacer: options.replacer,
-    lines: lines ?? { base: "", step: " ".repeat(indentWidth) },
+    lines,
   };
 }
 
@@ -720,9 +722,14 @@ function indent(depth: number, opts: ResolvedStringifyOptions): string {
   return " ".repeat(depth * opts.indent);
 }
 
-/** The indent of a line of a multi-line value at nesting `level`. */
+/**
+ * The indent of a line of a multi-line value at nesting `level`. It is
+ * built only for a line that is written, so an indent option that no
+ * line uses (a negative one, say) still gives flat output.
+ */
 function lineIndent(level: number, opts: ResolvedStringifyOptions): string {
-  return opts.lines.base + opts.lines.step.repeat(level);
+  const lines = opts.lines;
+  return lines ? lines.base + lines.step.repeat(level) : indent(level, opts);
 }
 
 function countOccurrences(s: string, needle: string): number {
