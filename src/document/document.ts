@@ -38,7 +38,7 @@ import {
   stringifyExpression,
   type LineIndent,
 } from "../printer/canonical.js";
-import { toValue, type Value } from "../value.js";
+import { exprToValue, isExpression, toValue, type Value } from "../value.js";
 
 export interface DocumentOptions {
   /** Filename used in error messages. Default: "<input>". */
@@ -513,9 +513,10 @@ function insertAttribute(
  * (`b {}`, `b { a = 1 }`) the way `terraform fmt` writes a block: a line
  * break after `{`, its statement on its own line at `inner` (see
  * innerIndent), and `}` on its own line at the block's indent. The
- * blanks that padded the braces go; comments stay. Does nothing to a
- * block already laid out that way. Returns true when the body started
- * on the `{` line.
+ * blanks that padded the braces go; comments stay. The statement's later
+ * lines move in with it (see indentLaterLines). Does nothing to a block
+ * already laid out that way. Returns true when the body started on the
+ * `{` line.
  */
 function splitBlock(block: BlockNode, newline: string, inner: string): boolean {
   const body = block.body;
@@ -529,11 +530,16 @@ function splitBlock(block: BlockNode, newline: string, inner: string): boolean {
   if (opensOnBraceLine) {
     mutateToken(lbrace, { trailingTrivia: trimEndBlanks(lbrace.trailingTrivia) });
     parts.unshift(makeNewlineToken(newline));
-    const moved = isNode(parts[1]) ? firstToken(parts[1]) : undefined;
+    const stmt = parts[1];
+    const moved = isNode(stmt) ? firstToken(stmt) : undefined;
     if (moved) {
       mutateToken(moved, {
         leadingTrivia: inner + moved.leadingTrivia.replace(/^[ \t]+/, ""),
       });
+    }
+    if (isAttribute(stmt)) {
+      const delta = extraIndent(startIndent(firstToken(block)), inner);
+      indentLaterLines(stmt, delta);
     }
   }
   if (closesOnContentLine) {
@@ -613,6 +619,96 @@ function endHeredocLine(
     });
     parts.splice(idx, 0, line);
   }
+}
+
+/**
+ * Add `delta` to the indent of each line of `attr` after its first, for
+ * an argument that moved `delta` further in. Only a value that is all
+ * literals moves: an Expression's lines are kept as written (design.md
+ * 8.1). Lines inside a quoted string, a heredoc or a comment stay as they
+ * are, and blank lines stay blank, so the value does not change.
+ */
+function indentLaterLines(attr: AttributeNode, delta: string): void {
+  if (!delta || hasExpression(exprToValue(attr.expression))) return;
+  let quotes = 0;
+  let heredoc = false;
+  // Whether the text before the current token ends a line.
+  let lineEnded = false;
+  allTokens(attr).forEach((tok, i) => {
+    if (heredoc) {
+      heredoc = tok.kind !== TokenKind.HEREDOC_END;
+      return;
+    }
+    if (quotes === 0 && i > 0) {
+      const lead = tok.leadingTrivia;
+      const blank = tok.kind === TokenKind.NEWLINE;
+      mutateToken(tok, {
+        leadingTrivia: indentLineStarts(lead, lineEnded, delta, blank),
+      });
+    }
+    if (tok.kind === TokenKind.OQUOTE) quotes++;
+    else if (tok.kind === TokenKind.CQUOTE) quotes--;
+    else if (tok.kind === TokenKind.HEREDOC_BEGIN && quotes === 0) {
+      heredoc = true;
+    }
+    lineEnded = quotes === 0 && tok.kind === TokenKind.NEWLINE;
+    if (quotes === 0 && !heredoc) {
+      const trail = tok.trailingTrivia;
+      mutateToken(tok, {
+        trailingTrivia: indentLineStarts(trail, false, delta, false),
+      });
+    }
+  });
+}
+
+/**
+ * `trivia` with `delta` added at the start of each line in it: after
+ * each line break that is not inside a comment, and at its start when
+ * `lineStart`. A line with nothing but blanks gets nothing; `beforeBreak`
+ * says a line break follows the trivia.
+ */
+function indentLineStarts(
+  trivia: string,
+  lineStart: boolean,
+  delta: string,
+  beforeBreak: boolean,
+): string {
+  let out = "";
+  let i = 0;
+  const startLine = () => {
+    const end = i + /^[ \t]*/.exec(trivia.slice(i))![0].length;
+    const blank =
+      end === trivia.length
+        ? beforeBreak
+        : trivia[end] === "\n" || trivia[end] === "\r";
+    if (!blank) out += delta;
+  };
+  if (lineStart) startLine();
+  while (i < trivia.length) {
+    let end = i + 1;
+    if (trivia[i] === "#" || trivia.startsWith("//", i)) {
+      end = trivia.indexOf("\n", i);
+      if (end < 0) end = trivia.length;
+    } else if (trivia.startsWith("/*", i)) {
+      end = trivia.indexOf("*/", i + 2);
+      end = end < 0 ? trivia.length : end + 2;
+    }
+    out += trivia.slice(i, end);
+    const broke = trivia[i] === "\n";
+    i = end;
+    if (broke) startLine();
+  }
+  return out;
+}
+
+/** Whether `v` is or holds an Expression. */
+function hasExpression(v: Value): boolean {
+  if (isExpression(v)) return true;
+  if (Array.isArray(v)) return v.some(hasExpression);
+  if (v !== null && typeof v === "object") {
+    return Object.values(v).some(hasExpression);
+  }
+  return false;
 }
 
 /** The `}` that closes `block`. */
@@ -822,6 +918,18 @@ function firstToken(n: Node | ExprNode | Token): Token | undefined {
     if (tok) return tok;
   }
   return undefined;
+}
+
+/** Every Token in a tree, in source order. */
+function allTokens(n: Node | ExprNode | Token, out: Token[] = []): Token[] {
+  if (isTokenLike(n)) {
+    out.push(n);
+    return out;
+  }
+  for (const part of (n as { parts: ReadonlyArray<unknown> }).parts) {
+    allTokens(part as Node | Token, out);
+  }
+  return out;
 }
 
 /** Find the last Token in a tree. */

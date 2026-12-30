@@ -688,11 +688,15 @@ By construction, `print(parseDocument(s).root) === s`.
   hold only that one argument, so inserting into it first splits it the
   way `terraform fmt` writes a block: a line break after `{`, the existing
   argument on its own line one level past the block's line, and `}` on
-  its own line at the block's indent.
-  The blanks that padded the braces go; comments stay where they were.
-  Replacing the value of a one-line block's argument leaves it on one
-  line, unless the new value prints as a heredoc: a heredoc's closing
-  marker has to end its line, so the block is split the same way.
+  its own line at the block's indent. The blanks that padded the braces
+  go; comments stay where they were. When the argument's value spans
+  lines and is all literals (a list or object that `set` wrote, say),
+  its later lines move in one level too. Lines inside a heredoc, a
+  quoted string or a comment stay as they are, and so do all the lines
+  of a value that holds an `Expression` (§8.1). Replacing the value of
+  a one-line block's argument leaves it on one line, unless the new
+  value prints as a heredoc: a heredoc's closing marker has to end its
+  line, so the block is split the same way.
 - `delete(path)` removes the node *and* its leading trivia up to (but not
   including) the preceding newline, so deleting the second attribute of
   three does not leave a blank gap.
