@@ -32,7 +32,11 @@ import type {
   LabelInfo,
   Node,
 } from "./nodes.js";
-import { parseExpression as parseExpressionNode } from "./expr.js";
+import {
+  CLOSERS,
+  OPENERS,
+  parseExpression as parseExpressionNode,
+} from "./expr.js";
 import { unescapeTemplateLiteral } from "../value.js";
 
 export interface ParserOptions {
@@ -74,25 +78,6 @@ export function parseExpr(
   const expr = parser.parseOneExpression();
   return { expr, errors: parser.getErrors() };
 }
-
-const OPENERS = new Set<TokenKind>([
-  TokenKind.LBRACE,
-  TokenKind.LBRACK,
-  TokenKind.LPAREN,
-  TokenKind.OQUOTE,
-  TokenKind.HEREDOC_BEGIN,
-  TokenKind.TEMPLATE_INTERP,
-  TokenKind.TEMPLATE_CONTROL,
-]);
-
-const CLOSERS = new Set<TokenKind>([
-  TokenKind.RBRACE,
-  TokenKind.RBRACK,
-  TokenKind.RPAREN,
-  TokenKind.CQUOTE,
-  TokenKind.HEREDOC_END,
-  TokenKind.TEMPLATE_SEQ_END,
-]);
 
 export class Parser {
   readonly source: SourceFile;
@@ -340,11 +325,35 @@ export class Parser {
     return this.errors;
   }
 
-  private parseBlock(): BlockNode {
+  /**
+   * Parse a block. If its labels are not followed by `{`, the error is
+   * reported (Terraform's "invalid block definition") and, as in
+   * hclsyntax, the rest of the line is skipped, so the lines after it
+   * are not read into the broken block. If the `{` is on a later line,
+   * the braces and what they hold are skipped too, so they are not
+   * reported again as stray tokens. The skipped tokens are returned for
+   * the caller to keep in the CST.
+   */
+  private parseBlock(): BlockNode | Token[] {
     const typeTok = this.consume(); // IDENT
+    const errorsBefore = this.errors.length;
     const labels = this.parseBlockLabels();
 
-    const lbrace = this.expect(TokenKind.LBRACE);
+    const next = this.peek();
+    if (next.kind !== TokenKind.LBRACE) {
+      if (this.errors.length === errorsBefore) {
+        this.errorAtToken(next, invalidBlockDefinition(next.kind));
+      }
+      const skipped = [typeTok, ...(labels?.parts ?? [])];
+      let ahead = 0;
+      while (this.peek(ahead).kind === TokenKind.NEWLINE) ahead++;
+      if (ahead > 0 && this.peek(ahead).kind === TokenKind.LBRACE) {
+        for (; ahead > 0; ahead--) skipped.push(this.consume());
+      }
+      skipped.push(...this.recoverToLineEnd());
+      return skipped;
+    }
+    const lbrace = this.consume(); // LBRACE
     const first = this.peek().kind;
     const body =
       first === TokenKind.NEWLINE ||
@@ -440,11 +449,7 @@ export class Parser {
         });
         continue;
       }
-      // Anything else in the label position is a structural error.
-      this.errorAtToken(
-        tok,
-        `expected block label or '{', got ${tok.kind}`,
-      );
+      // Anything else ends the labels; parseBlock reports it.
       break;
     }
     if (parts.length === 0) return null;
@@ -606,6 +611,18 @@ const ONE_LINE_BLOCK_NEWLINE =
 const ONE_LINE_BLOCK_NOT_CLOSED =
   "invalid single-argument block definition: a single-line block must end " +
   "with '}' right after its one argument";
+
+function invalidBlockDefinition(next: TokenKind): string {
+  const detail =
+    next === TokenKind.ASSIGN
+      ? 'the equals sign "=" indicates an argument definition, and must not ' +
+        "be used when defining a block"
+      : next === TokenKind.NEWLINE
+        ? 'a block definition must have block content delimited by "{" and ' +
+          '"}", starting on the same line as the block header'
+        : `expected a quoted string block label or '{', got ${next}`;
+  return `invalid block definition: ${detail}`;
+}
 
 function nestedBlockInOneLineBlock(name: string): string {
   return (

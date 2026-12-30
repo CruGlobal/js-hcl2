@@ -57,8 +57,12 @@ export class HCLParseError extends Error {
 export function formatSnippet(source: SourceFile, range: Range): string {
   const { line, column } = range.start;
   // A bare CR is part of its line (see SourceFile); show it as a space so
-  // a terminal does not jump back to the start of the line.
-  const lineText = source.lineText(line).replace(/\r/g, " ");
+  // a terminal does not jump back to the start of the line. A byte order
+  // mark that starts the file is left out, as columns do not count it.
+  let lineText = source.lineText(line).replace(/\r/g, " ");
+  if (line === 1 && lineText.charCodeAt(0) === 0xfeff) {
+    lineText = lineText.slice(1);
+  }
   const gutter = String(line).padStart(GUTTER_WIDTH, " ");
   const pad = " ".repeat(GUTTER_WIDTH);
 

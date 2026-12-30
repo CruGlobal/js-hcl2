@@ -83,6 +83,7 @@ const RBRACE = 0x7d;
 const TILDE = 0x7e;
 const LT = 0x3c;
 const MINUS = 0x2d;
+const BOM = 0xfeff;
 
 /** Public entry point. Lex the given source file into a token array. */
 export function lex(source: SourceFile): Token[] {
@@ -183,6 +184,10 @@ export class Lexer {
   // ─────────────────────────────────────────────────────────────────────────
 
   private skipLeadingTrivia(): void {
+    // A byte order mark at the start of the file is trivia, as in
+    // hashicorp/hcl, which drops it before scanning. Anywhere else it is
+    // an invalid character.
+    if (this.pos === 0 && this.text.charCodeAt(0) === BOM) this.pos++;
     for (;;) {
       const c = this.text.charCodeAt(this.pos);
       if (c === SPACE || c === TAB) {
@@ -627,27 +632,34 @@ export class Lexer {
     return null;
   }
 
+  /**
+   * Scan a number the way hashicorp/hcl's scanner does: a digit, then any
+   * run of digits, dots and exponents (`e` or `E`, an optional sign, a
+   * digit), as long as it does not end in a dot. So `1.2.3` and `1e2.0`
+   * are each one token, which the parser rejects as an invalid number
+   * literal (or, after a `.`, as a chained legacy index), and `1.e2` is
+   * the number 100, all as in Terraform.
+   */
   private scanNumber(): { kind: TokenKind } {
-    while (isDigit(this.text.charCodeAt(this.pos))) this.pos++;
-    // Fractional part: `.` followed by digit.
-    if (
-      this.text.charCodeAt(this.pos) === 0x2e &&
-      isDigit(this.text.charCodeAt(this.pos + 1))
-    ) {
-      this.pos++;
-      while (isDigit(this.text.charCodeAt(this.pos))) this.pos++;
-    }
-    // Exponent: [eE] [+-]? digit+.
-    const expMark = this.text.charCodeAt(this.pos);
-    if (expMark === 0x65 || expMark === 0x45) {
-      let next = this.pos + 1;
-      const sign = this.text.charCodeAt(next);
-      if (sign === 0x2b || sign === MINUS) next++;
-      if (isDigit(this.text.charCodeAt(next))) {
-        this.pos = next;
-        while (isDigit(this.text.charCodeAt(this.pos))) this.pos++;
+    let i = this.pos + 1;
+    let end = i;
+    for (;;) {
+      const c = this.text.charCodeAt(i);
+      if (isDigit(c)) {
+        end = ++i;
+      } else if (c === 0x2e /* . */) {
+        i++;
+      } else if (c === 0x65 /* e */ || c === 0x45 /* E */) {
+        let next = i + 1;
+        const sign = this.text.charCodeAt(next);
+        if (sign === 0x2b || sign === MINUS) next++;
+        if (!isDigit(this.text.charCodeAt(next))) break;
+        end = i = next + 1;
+      } else {
+        break;
       }
     }
+    this.pos = end;
     return { kind: TokenKind.NUMBER };
   }
 
@@ -770,15 +782,19 @@ export class Lexer {
     }
 
     // At the start of a heredoc line, try to match the closing delimiter.
+    // The marker line, white space included, is the token's lexeme; the
+    // line break after it is left for the next token.
     if (mode.heredoc && this.atStartOfHeredocLine(lexemeStart)) {
-      const endLen = this.matchHeredocEnd(lexemeStart, mode.heredoc);
-      if (endLen > 0) {
-        this.pos = lexemeStart + endLen;
+      const end = this.matchHeredocEnd(lexemeStart, mode.heredoc);
+      if (end > 0) {
+        this.pos = end;
         this.popMode();
-        return this.finishTemplateStructural(
+        return this.make(
           TokenKind.HEREDOC_END,
           leadingStart,
           lexemeStart,
+          end,
+          end,
         );
       }
     }
@@ -842,6 +858,10 @@ export class Lexer {
           // for a closing delimiter at the start of the next line.
           this.pos += lineBreak;
           if (this.matchHeredocEnd(this.pos, mode.heredoc) > 0) break;
+          continue;
+        }
+        if (c === CR && this.crAfterMarkerChar(this.pos)) {
+          this.pos++;
           continue;
         }
         if (c === CR) {
@@ -925,6 +945,24 @@ export class Lexer {
   }
 
   /**
+   * True if the lone CR at `at` in a heredoc body is body text, as
+   * hashicorp/hcl's scanner reads it: right after a single `$` or `%`
+   * (one that is not itself read with a `$` or `%` before it) and right
+   * before a CR or LF. The scanner reads such a `$` or `%` together with
+   * the character after it, so `$` then a CR then a line break is text;
+   * a CR there followed by anything else is still an invalid character.
+   */
+  private crAfterMarkerChar(at: number): boolean {
+    const isMarker = (c: number): boolean => c === DOLLAR || c === PERCENT;
+    const next = this.text.charCodeAt(at + 1);
+    return (
+      (next === CR || next === LF) &&
+      isMarker(this.text.charCodeAt(at - 1)) &&
+      !isMarker(this.text.charCodeAt(at - 2))
+    );
+  }
+
+  /**
    * True iff `offset` is the first character of a line in the heredoc body
    * (either the very start of the body, or immediately after a newline).
    */
@@ -934,11 +972,14 @@ export class Lexer {
   }
 
   /**
-   * If the heredoc closing delimiter starts at `offset`, return the number
-   * of characters it spans (consuming any leading whitespace on the close
-   * line plus the delimiter itself). Otherwise return 0.
+   * If the line starting at `offset` closes the heredoc, return the offset
+   * of the line break that ends it; otherwise return 0. As in hashicorp/hcl,
+   * the line closes the heredoc when it holds the delimiter and nothing
+   * else but white space, and ends in a line break (LF or CRLF): a marker
+   * at the very end of the file does not close it, and Terraform reports
+   * the heredoc as unterminated.
    *
-   * Both `<<` and `<<-` permit leading whitespace on the close marker —
+   * Both `<<` and `<<-` permit white space around the close marker;
    * `<<-` additionally strips that common prefix from the body lines
    * during value evaluation, but at the lexer level the matching rules
    * are identical. The hashicorp/hcl specsuite fixture `heredoc.hcl`
@@ -949,21 +990,17 @@ export class Lexer {
     offset: number,
     heredoc: { delimiter: string; strip: boolean },
   ): number {
-    let i = offset;
-    while (
-      i < this.text.length &&
-      (this.text.charCodeAt(i) === SPACE || this.text.charCodeAt(i) === TAB)
-    ) {
-      i++;
-    }
+    const i = this.skipHeredocSpace(offset);
     const delim = heredoc.delimiter;
-    if (this.text.slice(i, i + delim.length) !== delim) return 0;
-    const after = i + delim.length;
-    // Delimiter must be followed by a line break (LF or CRLF) or EOF.
-    if (after !== this.text.length && this.lineBreakWidth(after) === 0) {
-      return 0;
-    }
-    return after - offset;
+    if (!this.text.startsWith(delim, i)) return 0;
+    const end = this.skipHeredocSpace(i + delim.length);
+    return this.lineBreakWidth(end) > 0 ? end : 0;
+  }
+
+  /** Skip the white space hashicorp/hcl allows around a heredoc's close marker. */
+  private skipHeredocSpace(i: number): number {
+    while (isHeredocSpace(this.text.charCodeAt(i))) i++;
+    return i;
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -999,6 +1036,29 @@ export class Lexer {
 
 function isDigit(c: number): boolean {
   return c >= 0x30 && c <= 0x39;
+}
+
+/**
+ * The white space hashicorp/hcl trims from a heredoc's close-marker line
+ * (Go's unicode.IsSpace), less LF and CR: those end the line, and a CR
+ * on its own is an invalid character there. All of them are in the BMP.
+ */
+function isHeredocSpace(c: number): boolean {
+  return (
+    c === SPACE ||
+    c === TAB ||
+    c === 0x0b || // vertical tab
+    c === 0x0c || // form feed
+    c === 0x85 || // next line
+    c === 0xa0 || // no-break space
+    c === 0x1680 ||
+    (c >= 0x2000 && c <= 0x200a) ||
+    c === 0x2028 ||
+    c === 0x2029 ||
+    c === 0x202f ||
+    c === 0x205f ||
+    c === 0x3000
+  );
 }
 
 function isHexDigit(c: number): boolean {

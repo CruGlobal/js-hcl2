@@ -10,13 +10,14 @@ from the published tarball via `package.json`'s `files` field.
 
 Path: `scripts/unicode/DerivedCoreProperties.txt`
 
-Vendored at Unicode 16.0.0 for use as input to the identifier-character
-table generator (`scripts/generate-unicode.ts`). The generated output
+Vendored at Unicode 9.0.0, the version hashicorp/hcl builds its
+identifier tables from, for use as input to the identifier-character
+table generator (`scripts/generate-unicode.mjs`). The generated output
 (`src/unicode.ts`) contains derived data only — no UCD source text is
 shipped in the npm tarball.
 
-- Source: <https://www.unicode.org/Public/16.0.0/ucd/DerivedCoreProperties.txt>
-- Copyright © 2024 Unicode®, Inc.
+- Source: <https://www.unicode.org/Public/9.0.0/ucd/DerivedCoreProperties.txt>
+- Copyright © 2016 Unicode®, Inc.
 - License: <https://www.unicode.org/license.txt> (Unicode Data Files
   License — permissive, BSD-compatible).
 - "Unicode" is a registered trademark of Unicode, Inc.

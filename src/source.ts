@@ -5,7 +5,9 @@
  * Offsets are UTF-16 code units (matching `String.prototype.slice` and
  * `charCodeAt`). Columns are 1-based Unicode code points, so a multi-code-
  * unit grapheme like "🎉" counts as one column even though it occupies two
- * UTF-16 code units of offset.
+ * UTF-16 code units of offset. A byte order mark (U+FEFF) at the start of
+ * the file is not counted, as in Terraform, so the first character after
+ * it is at column 1.
  */
 
 /** A single point in source text. */
@@ -23,6 +25,9 @@ export interface Range {
   readonly start: Position;
   readonly end: Position;
 }
+
+/** U+FEFF, a byte order mark when it starts the file. */
+const BOM = 0xfeff;
 
 /** Default filename used when a caller doesn't provide one. */
 export const ANONYMOUS_FILENAME = "<input>";
@@ -48,6 +53,13 @@ export class SourceFile {
    */
   readonly lineStarts: readonly number[];
 
+  /**
+   * The last position `positionOf` returned. The lexer asks for offsets
+   * in order, so the next column is counted on from here rather than
+   * from the start of the line, which keeps a long line linear.
+   */
+  private last: Position | undefined;
+
   constructor(text: string, filename: string = ANONYMOUS_FILENAME) {
     this.text = text;
     this.filename = filename;
@@ -71,9 +83,21 @@ export class SourceFile {
       );
     }
     const lineIdx = findLineIndex(this.lineStarts, offset);
-    const lineStart = this.lineStarts[lineIdx]!;
-    const column = countCodePoints(this.text, lineStart, offset) + 1;
-    return { line: lineIdx + 1, column, offset };
+    let lineStart = this.lineStarts[lineIdx]!;
+    if (lineStart === 0 && offset > 0 && this.text.charCodeAt(0) === BOM) {
+      lineStart = 1;
+    }
+    const last = this.last;
+    const column =
+      last !== undefined &&
+      last.line === lineIdx + 1 &&
+      last.offset >= lineStart &&
+      last.offset <= offset &&
+      !isLowSurrogate(this.text.charCodeAt(last.offset))
+        ? last.column + countCodePoints(this.text, last.offset, offset)
+        : countCodePoints(this.text, lineStart, offset) + 1;
+    this.last = { line: lineIdx + 1, column, offset };
+    return this.last;
   }
 
   /** 0-based offset of the first character of `line` (1-based). */
@@ -150,6 +174,10 @@ function countCodePoints(text: string, start: number, end: number): number {
     i++;
   }
   return count;
+}
+
+function isLowSurrogate(c: number): boolean {
+  return c >= 0xdc00 && c <= 0xdfff;
 }
 
 function stripTrailingNewline(line: string): string {

@@ -714,11 +714,11 @@ const PROPERTY_CASES: string[] = [
   '"${~ x ~}"',
   '"%{if c}y%{else}n%{endif}"',
   '"%{for k,v in m}${k}=${v}%{endfor}"',
-  // Heredoc terminators may be followed by newline or EOF; these cases
-  // terminate at EOF so the entire text belongs to the expression.
-  "<<EOT\nhello\nEOT",
-  "<<-EOT\n  hi\n  EOT",
-  "<<EOT\nhi ${name}\nEOT",
+  // A heredoc's closing marker must end its line, as in Terraform. The
+  // parentheses keep that line break inside the expression.
+  "(<<EOT\nhello\nEOT\n)",
+  "(<<-EOT\n  hi\n  EOT\n)",
+  "(<<EOT\nhi ${name}\nEOT\n)",
   "(1 + 2) * 3",
   "-x.y.z",
   "a.b + c.d",

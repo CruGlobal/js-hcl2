@@ -49,6 +49,9 @@ export interface DocumentOptions {
   bail?: boolean;
 }
 
+/** U+FEFF, a byte order mark when it starts the file. */
+const BOM = "\ufeff";
+
 /** One segment of a path — identifier, string, or numeric index. */
 export type PathSegment = string | number;
 
@@ -64,6 +67,13 @@ export class Document {
    * calls.
    */
   readonly body: BodyNode;
+  /**
+   * Whether the source starts with a byte order mark. The parser keeps
+   * it as leading trivia of the first token, where edits that move that
+   * trivia would lose it or move it; the constructor takes it out of the
+   * tree and `toString` puts it back in front.
+   */
+  private readonly bom: boolean;
 
   constructor(sourceText: string, options: DocumentOptions = {}) {
     const src = new SourceFile(sourceText, options.filename);
@@ -80,6 +90,11 @@ export class Document {
     }
     this.source = src;
     this.body = result.body;
+    const first = firstToken(this.body);
+    this.bom = first?.leadingTrivia.startsWith(BOM) ?? false;
+    if (first && this.bom) {
+      mutateToken(first, { leadingTrivia: first.leadingTrivia.slice(1) });
+    }
   }
 
   /**
@@ -87,7 +102,7 @@ export class Document {
    * byte-identical to the original source by construction.
    */
   toString(): string {
-    return print(this.body);
+    return (this.bom ? BOM : "") + print(this.body);
   }
 
   /** Convert the CST to the same `Value` shape that `HCL.parse` returns. */

@@ -287,11 +287,20 @@ column).
 
 Grouped to match the HCL2 spec:
 
-- **Literals**: `NUMBER`, `IDENT`. An `IDENT` matches hashicorp/hcl's
+- **Literals**: `NUMBER`, `IDENT`. A `NUMBER` is read as hashicorp/hcl's
+  scanner reads it: a digit, then any run of digits, dots and exponents
+  (`e` or `E`, an optional sign, a digit) that does not end in a dot. So
+  `1.2.3` and `1e2.0` are each one token, which the parser rejects as
+  "invalid number literal" (Terraform's error), and `1.e2` is the number
+  100. An `IDENT` matches hashicorp/hcl's
   scanner rule `(ID_Start | '_') (ID_Continue | '-')*`: UAX #31 plus a
   leading `_` and a continuing `-`. The prose spec leaves out the `_`, but
   the reference scanner (and so Terraform) accepts it, for example
-  `aws_route53_record._46fe` or `for _, v in xs`.
+  `aws_route53_record._46fe` or `for _, v in xs`. `ID_Start` and
+  `ID_Continue` come from Unicode 9.0.0, the version hashicorp/hcl builds
+  its scanner tables from, not the latest Unicode: a newer version would
+  accept characters Terraform rejects, such as ZWJ and ZWNJ (U+200D,
+  U+200C, `ID_Continue` since Unicode 15.1) and letters added after 9.0.
 - **Punctuation**: `LBRACE`, `RBRACE`, `LBRACK`, `RBRACK`, `LPAREN`,
   `RPAREN`, `COMMA`, `DOT`, `ELLIPSIS`, `COLON`, `DOUBLE_COLON` (`::`,
   always one token, as in HCL's scanner; `:::` is `::` then `:`),
@@ -334,13 +343,17 @@ The lexer tracks a stack of modes to handle context-sensitive tokens:
    keywords `if`/`else`/`endif`/`for`/`endfor`, and the same `~` rule.
 
 Heredocs are handled by detecting `<<IDENT` / `<<-IDENT` in `NORMAL` mode;
-the body is scanned line-by-line in `TEMPLATE` mode until a line equal to
-the delimiter (with optional leading whitespace for `<<-`) is found. The
-opener must be followed by LF or CRLF, and so must the closing delimiter.
-Known gaps (BLOKS-66): a closing delimiter at the very end of the file,
-with no line break after it, is accepted here but rejected by Terraform;
-and one followed by spaces or tabs is rejected here but accepted by
-Terraform. The
+the body is scanned line-by-line in `TEMPLATE` mode until a line that
+holds the delimiter and nothing else but white space is found, for `<<`
+and `<<-` alike. As in hashicorp/hcl, that white space may come before or
+after the delimiter, and is what Go's `unicode.IsSpace` matches (spaces,
+tabs, vertical tabs, form feeds, no-break spaces and the other Unicode
+space characters), less a lone CR, which is an invalid character there.
+The opener must be followed by LF or CRLF, and so must the closing line:
+a closing delimiter at the very end of the file, with no line break after
+it, does not close the heredoc, and the parser reports it as Terraform
+does ("unterminated template string"). The `HEREDOC_END` token's lexeme
+is the whole closing line up to its line break, white space included. The
 lexer preserves the exact indentation so the parser can later compute the
 strip amount required by `<<-`.
 
@@ -350,10 +363,25 @@ HCL is newline-sensitive at the top level of a body: `foo = 1 bar = 2` is
 illegal, but `foo = 1\nbar = 2` is fine. The lexer emits explicit `NEWLINE`
 tokens, and the parser requires one after every statement (§6.1).
 
+A byte order mark (U+FEFF) at the very start of the file is trivia: it
+goes in the first token's leading trivia, so it round-trips, and columns
+on the first line do not count it, as in Terraform, which drops it before
+scanning. Anywhere else it is an invalid character. `Document` takes it
+out of the first token's trivia when it is built and puts it back in
+front in `toString`, so edits that move that trivia (deleting the first
+argument, adding one to an empty file) keep it first.
+
 Only LF and CRLF are line breaks, as in HCL's scanner. A CR on its own is
 an `INVALID` token ("invalid character") outside strings and comments;
 inside a quoted string it is "invalid multi-line string" (§5.2), and it
 does not end a `#` or `//` comment, which runs on to the next LF.
+In a heredoc body it is "invalid character" too, with one exception
+that copies a quirk of HCL's scanner: that scanner reads a `$` or `%`
+that does not open `${` or `%{` together with the character after it,
+so a CR right after a single `$` or `%` (one with no `$` or `%` just
+before it) and right before a CR or LF is body text. `$` then a CR then
+a line break parses, and the value keeps the CR; `$$` then the same, or
+`$` then a CR then other text, does not.
 `SourceFile` counts lines the same way, so positions after a lone CR
 match Terraform's; an error snippet shows a lone CR as a space. A `/*`
 with no `*/` after it is not trivia: it and the rest of the file become
@@ -406,6 +434,13 @@ Block      := IDENT (StringLit | IDENT)* "{" (NEWLINE Body)? "}" (NEWLINE | EOF)
            |  IDENT (StringLit | IDENT)* "{" IDENT "=" Expression "}" (NEWLINE | EOF)   -- one-liner
 ```
 
+If a block's labels are not followed by `{`, the parser reports
+Terraform's "invalid block definition" and, as hclsyntax does, skips the
+rest of the line, so the lines after it are not read into the broken
+block (`b "x" = 1` is an argument written as a block). If the `{` is on
+a later line, the braces and what they hold are skipped too, so the `{`
+is not reported a second time.
+
 The parser enforces the line breaks, with Terraform's errors: "missing
 newline after argument" (or "unexpected comma after argument") and
 "missing newline after block definition". A block whose first argument is
@@ -438,7 +473,7 @@ Additive   := Multiplicative (("+"|"-") Multiplicative)*
 Multiplicative := Unary (("*"|"/"|"%") Unary)*
 Unary      := ("-"|"!") Unary | Postfix
 Postfix    := Primary (GetAttr | Index | Splat)*
-GetAttr    := "." (IDENT | NUMBER)          -- NUMBER: legacy `a.0`
+GetAttr    := "." (IDENT | NUMBER)          -- NUMBER: legacy `a.0`; no dot in it
 Splat      := "." "*" GetAttr*              -- attribute-only splat
            |  "[" "*" "]" (GetAttr | Index | Splat)*  -- full splat
 Primary    := Literal | CollectionCtor | TemplateExpr | ForExpr
@@ -460,6 +495,23 @@ rest of the chain, built on a zero-width `SplatItem` node that stands for
 each element (hclsyntax's `AnonSymbolExpr`). A `.` followed by anything
 but a name is "invalid attribute name", and the token after the dot is
 left for the caller.
+
+The legacy index form `a.0` takes one index per dot. Because a number
+token can hold dots, `a.0.1` is `a`, `.`, `0.1`, and as in hclsyntax a
+number with a dot in it after a `.` is "invalid legacy index syntax"
+(write `a[0][1]`). This applies inside splats too (`a.*.0.1`,
+`a[*].0.1`); `a.0.b`, `a.*.0` and `a[*].0[1]` are fine.
+
+Object items are separated as in hclsyntax: after an item comes one comma
+or line break, then any number of blank lines. So a trailing comma is
+fine, but a second comma (`{ a = 1,, b = 2 }`) or a comma that starts a
+line is not; the parser reads it as the start of the next item and
+reports "expected expression". Tuples and call arguments take line
+breaks as white space, so a comma may start a line there. After an item
+that cannot start, or a missing separator, the parser skips to the
+object's `}`, as hclsyntax does, so the rest of the object is not read
+as more broken items: one error, as in Terraform. The skipped tokens stay
+in the CST.
 
 An identifier followed by `(` or `::` always starts a call, even a
 keyword (`true(1)` is a call named `true`, as in HCL). The `::` form is a
