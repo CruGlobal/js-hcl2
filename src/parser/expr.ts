@@ -224,11 +224,22 @@ function parseAfterDot(ctx: ExprCursor, source: ExprNode): ExprNode {
  * name": the step gets an empty synthetic name, and the token is left
  * for the caller, so it is never taken as a name (or, at the end of the
  * file, put in the tree twice).
+ *
+ * A number with a dot in it, like the `0.1` of `a.0.1`, is two legacy
+ * indexes chained together, which Terraform rejects ("invalid legacy
+ * index syntax"); `inAttrSplat` picks the wording it uses inside `.*`.
  */
-function parseNameAfterDot(ctx: ExprCursor, dotToken: Token): GetAttrStep {
+function parseNameAfterDot(
+  ctx: ExprCursor,
+  dotToken: Token,
+  inAttrSplat = false,
+): GetAttrStep {
   const next = ctx.peek();
   if (next.kind === TokenKind.IDENT || next.kind === TokenKind.NUMBER) {
     const nameToken = ctx.consume();
+    if (nameToken.kind === TokenKind.NUMBER) {
+      checkLegacyIndex(ctx, nameToken, inAttrSplat);
+    }
     return {
       kind: "GetAttr",
       range: { start: dotToken.range.start, end: nameToken.range.end },
@@ -247,6 +258,41 @@ function parseNameAfterDot(ctx: ExprCursor, dotToken: Token): GetAttrStep {
     name: "",
   };
 }
+
+/** Report a legacy index (`a.0`) that is two chained indexes, or not a number. */
+function checkLegacyIndex(
+  ctx: ExprCursor,
+  tok: Token,
+  inAttrSplat: boolean,
+): void {
+  const dot = tok.lexeme.indexOf(".");
+  if (dot >= 0) {
+    const pair = `[${tok.lexeme.slice(0, dot)}][${tok.lexeme.slice(dot + 1)}]`;
+    ctx.errorAt(
+      tok.range,
+      "invalid legacy index syntax: when using the legacy index syntax, chaining " +
+        "two indexes together is not permitted; use the proper index syntax " +
+        (inAttrSplat ? "with a full splat expression [*] instead" : "instead") +
+        `, like ${pair}`,
+    );
+    return;
+  }
+  checkNumberLiteral(ctx, tok);
+}
+
+/**
+ * Report a number token whose text is not a number, like `1.2.3` or
+ * `1e2e3`. The lexer reads these as one token, as hashicorp/hcl does,
+ * and Terraform rejects them.
+ */
+function checkNumberLiteral(ctx: ExprCursor, tok: Token): void {
+  if (!NUMBER_LITERAL.test(tok.lexeme)) {
+    ctx.errorAt(tok.range, INVALID_NUMBER_LITERAL);
+  }
+}
+
+/** The number literals Terraform accepts (as cty.ParseNumberVal reads them). */
+const NUMBER_LITERAL = /^[0-9]+(?:\.[0-9]*)?(?:[eE][+-]?[0-9]+)?$/;
 
 function parseIndexStep(ctx: ExprCursor): IndexStep {
   const lbrackToken = ctx.consume(); // LBRACK
@@ -321,7 +367,7 @@ function parseAttrSplat(
       ctx.errorAtToken(ctx.peek(1), NESTED_SPLAT);
       break;
     }
-    const step = parseNameAfterDot(ctx, ctx.consume());
+    const step = parseNameAfterDot(ctx, ctx.consume(), true);
     each.push(step);
     parts.push(step.dotToken, step.nameToken);
     if (step.name === "") break;
@@ -435,6 +481,7 @@ function parsePrimary(ctx: ExprCursor): ExprNode {
   switch (tok.kind) {
     case TokenKind.NUMBER: {
       const t = ctx.consume();
+      checkNumberLiteral(ctx, t);
       const node: LiteralNode = {
         kind: "Literal",
         range: t.range,
@@ -674,18 +721,17 @@ function parseObjectAfterLBrace(ctx: ExprCursor, lbrace: Token): ObjectNode {
     if (ctx.peek() === before) break;
     items.push(item);
     parts.push(item);
-    // Separator between items: COMMA (optional trailing), NEWLINE, or
-    // directly RBRACE. Consume all trailing commas/newlines before the
-    // next item.
+    // Separator between items, as in hclsyntax: one comma or line break,
+    // then any blank lines. A second comma, or a comma that starts a
+    // line, is left to fail as the start of the next item.
     let sawSeparator = false;
-    while (true) {
-      const after = ctx.peek();
-      if (after.kind === TokenKind.COMMA || after.kind === TokenKind.NEWLINE) {
-        parts.push(ctx.consume());
-        sawSeparator = true;
-        continue;
-      }
-      break;
+    if (ctx.peek().kind === TokenKind.COMMA) {
+      parts.push(ctx.consume());
+      sawSeparator = true;
+    }
+    while (ctx.peek().kind === TokenKind.NEWLINE) {
+      parts.push(ctx.consume());
+      sawSeparator = true;
     }
     if (ctx.peek().kind === TokenKind.RBRACE) break;
     if (!sawSeparator) {
@@ -930,7 +976,11 @@ function parseTemplateBody(
     parts.push(ctx.consume());
   }
 
-  const closeToken = expectOrSynth(ctx, endKind, `expected ${endKind}`);
+  const closeToken = expectOrSynth(
+    ctx,
+    endKind,
+    isHeredoc ? unterminatedHeredoc(openToken) : `expected ${endKind}`,
+  );
   parts.push(closeToken);
   return {
     kind: "Template",
@@ -941,6 +991,20 @@ function parseTemplateBody(
     closeToken,
     templateParts,
   };
+}
+
+/**
+ * Terraform's error for a heredoc with no closing marker. A file that ends
+ * on the marker line with no line break after it gets this too, as in
+ * Terraform, so the message says the marker needs one.
+ */
+function unterminatedHeredoc(openToken: Token): string {
+  const marker = openToken.lexeme.replace(/^<<-?/, "").replace(/\r?\n$/, "");
+  return (
+    "unterminated template string: no closing marker was found for the " +
+    `heredoc; close it with a line that holds only "${marker}" and ends ` +
+    "with a line break"
+  );
 }
 
 function parseInterpolationPart(ctx: ExprCursor): TemplateInterpolationPart {
@@ -1444,6 +1508,9 @@ function partEnd(
   // Every Token and node type exposes `range.end`.
   return part.range.end;
 }
+
+const INVALID_NUMBER_LITERAL =
+  "invalid number literal: failed to recognize the value of this number literal";
 
 const INVALID_ATTRIBUTE_NAME =
   "invalid attribute name: an attribute name is required after a dot";

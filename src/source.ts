@@ -5,7 +5,9 @@
  * Offsets are UTF-16 code units (matching `String.prototype.slice` and
  * `charCodeAt`). Columns are 1-based Unicode code points, so a multi-code-
  * unit grapheme like "🎉" counts as one column even though it occupies two
- * UTF-16 code units of offset.
+ * UTF-16 code units of offset. A byte order mark (U+FEFF) at the start of
+ * the file is not counted, as in Terraform, so the first character after
+ * it is at column 1.
  */
 
 /** A single point in source text. */
@@ -23,6 +25,9 @@ export interface Range {
   readonly start: Position;
   readonly end: Position;
 }
+
+/** U+FEFF, a byte order mark when it starts the file. */
+const BOM = 0xfeff;
 
 /** Default filename used when a caller doesn't provide one. */
 export const ANONYMOUS_FILENAME = "<input>";
@@ -71,7 +76,10 @@ export class SourceFile {
       );
     }
     const lineIdx = findLineIndex(this.lineStarts, offset);
-    const lineStart = this.lineStarts[lineIdx]!;
+    let lineStart = this.lineStarts[lineIdx]!;
+    if (lineStart === 0 && offset > 0 && this.text.charCodeAt(0) === BOM) {
+      lineStart = 1;
+    }
     const column = countCodePoints(this.text, lineStart, offset) + 1;
     return { line: lineIdx + 1, column, offset };
   }
