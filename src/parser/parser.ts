@@ -329,8 +329,10 @@ export class Parser {
    * Parse a block. If its labels are not followed by `{`, the error is
    * reported (Terraform's "invalid block definition") and, as in
    * hclsyntax, the rest of the line is skipped, so the lines after it
-   * are not read into the broken block. The skipped tokens are returned
-   * for the caller to keep in the CST.
+   * are not read into the broken block. If the `{` is on a later line,
+   * the braces and what they hold are skipped too, so they are not
+   * reported again as stray tokens. The skipped tokens are returned for
+   * the caller to keep in the CST.
    */
   private parseBlock(): BlockNode | Token[] {
     const typeTok = this.consume(); // IDENT
@@ -342,7 +344,14 @@ export class Parser {
       if (this.errors.length === errorsBefore) {
         this.errorAtToken(next, invalidBlockDefinition(next.kind));
       }
-      return [typeTok, ...(labels?.parts ?? []), ...this.recoverToLineEnd()];
+      const skipped = [typeTok, ...(labels?.parts ?? [])];
+      let ahead = 0;
+      while (this.peek(ahead).kind === TokenKind.NEWLINE) ahead++;
+      if (ahead > 0 && this.peek(ahead).kind === TokenKind.LBRACE) {
+        for (; ahead > 0; ahead--) skipped.push(this.consume());
+      }
+      skipped.push(...this.recoverToLineEnd());
+      return skipped;
     }
     const lbrace = this.consume(); // LBRACE
     const first = this.peek().kind;
