@@ -7,8 +7,13 @@
 // Terraform 1.13.2): it accepts them all. `terraform fmt` leaves them as
 // they are, apart from the tab-indented case, which it turns into spaces.
 import { describe, expect, it } from "vitest";
-import HCL, { parseDocument } from "../../src/index.js";
-import type { Document, PathSegment, Value } from "../../src/index.js";
+import HCL, { isExpression, parseDocument } from "../../src/index.js";
+import type {
+  Document,
+  Expression,
+  PathSegment,
+  Value,
+} from "../../src/index.js";
 import type { Node } from "../../src/parser/nodes.js";
 import type { Token } from "../../src/lexer/token.js";
 
@@ -275,4 +280,52 @@ describe("BLOKS-80: values that don't end in a heredoc keep the comment on the l
     doc.set(["a"], 2);
     expect(doc.toString()).toBe("# c\na = 2\n");
   });
+});
+
+// Values HCL.parse hands back as Expressions print their source as it is.
+// What matters is the last token: a heredoc's closing marker moves the
+// comment above, a `)` keeps it on the line.
+describe("BLOKS-80: Expression values", () => {
+  const top = (src: string) => HCL.parse(src) as Record<string, Value>;
+  const CASES: { name: string; src: string; moves: boolean }[] = [
+    {
+      name: "a conditional that ends in a heredoc",
+      src: "c ? 1 : <<EOT\nhi ${y}\nEOT",
+      moves: true,
+    },
+    {
+      name: "a binary expression that ends in a heredoc",
+      src: '"p" != <<EOT\nhi ${y}\nEOT',
+      moves: true,
+    },
+    {
+      name: "an indented `<<-EOT` heredoc",
+      src: "<<-EOT\n  hi ${y}\n  EOT",
+      moves: true,
+    },
+    {
+      name: "a heredoc in parentheses ends in `)`",
+      src: "(<<EOT\nhi ${y}\nEOT\n)",
+      moves: false,
+    },
+    {
+      name: "a function call ends in `)`",
+      src: "upper(<<EOT\nhi ${y}\nEOT\n)",
+      moves: false,
+    },
+  ];
+  for (const c of CASES) {
+    it(c.name, () => {
+      const value = top(`x = ${c.src}\n`)["x"] as Expression;
+      expect(isExpression(value)).toBe(true);
+      const { doc, out } = setOut("a = 1 # c\n", ["a"], value);
+      expect(out).toBe(c.moves ? `# c\na = ${c.src}\n` : `a = ${c.src} # c\n`);
+      expect(parseDocument(out).toString()).toBe(out);
+      const back = top(out)["a"];
+      expect(isExpression(back) && back.kind).toBe(value.kind);
+      expect(tokens(doc.body).map(shape)).toEqual(
+        tokens(parseDocument(out).body).map(shape),
+      );
+    });
+  }
 });
