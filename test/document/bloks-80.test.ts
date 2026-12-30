@@ -174,6 +174,20 @@ describe("BLOKS-80: heredoc replacing a value that has a same-line comment", () 
       path: ["a"],
       expected: `x = 1\r\n# c\r\na = ${H}\r\n`,
     },
+    // A lone CR is not a line break, so a `#` comment at the end of a file
+    // with no final line break keeps it. It goes when the comment moves.
+    {
+      name: "comment that ends in a lone CR at the end of the file",
+      input: "a = 1 # c\r",
+      path: ["a"],
+      expected: `# c\na = ${H}\n`,
+    },
+    {
+      name: "CRLF file, comment that ends in a lone CR at the end of the file",
+      input: "x = 1\r\na = 1 // c \r",
+      path: ["a"],
+      expected: `x = 1\r\n// c\r\na = ${H}\r\n`,
+    },
   ];
   for (const c of CASES) it(c.name, () => check(c));
 });
