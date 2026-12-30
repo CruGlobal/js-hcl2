@@ -258,3 +258,30 @@ describe("BLOKS-77 property: nested values are indented like terraform fmt", () 
     );
   });
 });
+
+describe("BLOKS-77: the misIndented test helper", () => {
+  it("passes a quoted string inside an interpolation", () => {
+    expect(
+      misIndented('x = "${f("a")}"\nb {\n  y = [\n    1,\n  ]\n}\n'),
+    ).toEqual([]);
+  });
+
+  it("checks a line that starts with a heredoc, but not its body", () => {
+    const text = "x = [\n<<EOT\n  any\nEOT\n  ,\n]\n";
+    expect(misIndented(text)).toEqual(['line 2: "<<EOT"']);
+    expect(misIndented(text.replace("\n<<EOT", "\n  <<EOT"))).toEqual([]);
+  });
+
+  it("adds one level for a line that opens two brackets", () => {
+    // fmt indents by whole lines: `b { x = [` adds one level, `] }`
+    // drops it.
+    expect(misIndented("a {\n  b { x = [\n    1,\n  ] }\n}\n")).toEqual([]);
+    expect(misIndented("a {\n  b { x = [\n      1,\n  ] }\n}\n")).toEqual([
+      'line 3: "      1,"',
+    ]);
+  });
+
+  it("flags a closing bracket at the wrong indent", () => {
+    expect(misIndented("x = [\n  1,\n  ]\n", "  ")).toEqual(['line 3: "  ]"']);
+  });
+});
