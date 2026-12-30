@@ -225,6 +225,18 @@ describe("BLOKS-77: output that was already fmt clean does not change", () => {
   });
 });
 
+describe("BLOKS-77: an indent option that no line uses", () => {
+  it("writes flat output for a negative or infinite indent, as before", () => {
+    // Nothing here is indented, so the indent option is never used, and
+    // 0.1.6 wrote this text for any indent value.
+    for (const indent of [-1, -Infinity, Infinity]) {
+      expect(stringify({ a: 1, b: [1, 2] }, { indent })).toBe(
+        "a = 1\nb = [1, 2]\n",
+      );
+    }
+  });
+});
+
 /** Keys: identifiers, plus keys that force an object literal. */
 const key = fc.constantFrom("a", "b_c", "d-e", "a.b", "has space", "x/y");
 
