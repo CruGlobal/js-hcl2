@@ -75,6 +75,22 @@ function setOut(input: string, path: PathSegment[], value: Value): string {
   return out;
 }
 
+/** Like setOut, for several edits in a row. */
+function editsOut(input: string, edits: [PathSegment[], Value][]): string {
+  const doc = parseDocument(input);
+  for (const [path, value] of edits) doc.set(path, value);
+  const out = doc.toString();
+  expect(parseDocument(out).toString()).toBe(out);
+  expect(normalize(HCL.parse(out))).toEqual(normalize(doc.toValue()));
+  for (const [path, value] of edits) {
+    expect(normalize(valueAt(HCL.parse(out), path))).toEqual(normalize(value));
+  }
+  expect(tokens(doc.body).map(shape)).toEqual(
+    tokens(parseDocument(out).body).map(shape),
+  );
+  return out;
+}
+
 const NESTED = "a {\n  b {\n    x = 1\n  }\n}\n";
 
 describe("BLOKS-77: Document.set indents a multi-line value", () => {
@@ -319,6 +335,70 @@ describe("BLOKS-77: Document.set indents a multi-line value", () => {
     );
   });
 
+  it("moves a multi-line value with its argument when a block is split", () => {
+    // The list goes one level past the one-line block's line; once an
+    // insert splits the block, its argument and all its lines move one
+    // level in.
+    const input = "a {\n  b { x = 1 }\n}\n";
+    expect(
+      editsOut(input, [
+        [["a", "b", "x"], LIST],
+        [["a", "b", "y"], 1],
+      ]),
+    ).toBe(
+      "a {\n  b {\n    x = [\n" +
+        `      ${QA},\n      ${QB},\n      ${QC},\n` +
+        "    ]\n    y = 1\n  }\n}\n",
+    );
+  });
+
+  it("moves a value's lines but not its heredoc's when a block is split", () => {
+    const input = "a {\n    b { x = 1 }\n}\n";
+    const v = { "h.k": "l1\n  l2\nl3\n", "n.k": LIST };
+    expect(
+      editsOut(input, [
+        [["a", "b", "x"], v],
+        [["a", "b", "y"], 1],
+      ]),
+    ).toBe(
+      [
+        "a {",
+        "    b {",
+        "        x = {",
+        '            "h.k" = <<EOT',
+        "l1",
+        "  l2",
+        "l3",
+        "EOT",
+        '            "n.k" = [',
+        `                ${QA},`,
+        `                ${QB},`,
+        `                ${QC},`,
+        "            ]",
+        "        }",
+        "        y = 1",
+        "    }",
+        "}",
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("moves the lines of a literal written by hand, but not inside a comment", () => {
+    const input = "b { x = [\n  1, # c\n  /* d\ne */ 2,\n\n] }\n";
+    expect(editsOut(input, [[["b", "y"], 1]])).toBe(
+      "b {\n  x = [\n    1, # c\n    /* d\ne */ 2,\n\n  ]\n  y = 1\n}\n",
+    );
+  });
+
+  it("keeps an Expression's lines as written when a block is split", () => {
+    // design.md section 8.1: `.source` reads back exactly.
+    const input = "b { x = foo(\n  1,\n) }\n";
+    expect(editsOut(input, [[["b", "y"], 1]])).toBe(
+      "b {\n  x = foo(\n  1,\n)\n  y = 1\n}\n",
+    );
+  });
+
   it("indents a list inserted into an empty nested block", () => {
     const input = "a {\n  b {}\n}\n";
     expect(setOut(input, ["a", "b", "y"], LIST)).toBe(
@@ -384,7 +464,7 @@ describe("BLOKS-77 property: Document.set indents like terraform fmt", () => {
         fc.constantFrom("  ", "    ", "\t"),
         fc.constantFrom("\n", "\r\n"),
         fc.integer({ min: 0, max: 3 }),
-        fc.constantFrom("insert", "replace", "one-line"),
+        fc.constantFrom("insert", "replace", "one-line", "split"),
         (v, step, nl, depth, op) => {
           const input = makeFile(step, nl);
           const blocks = BLOCKS.slice(0, depth);
@@ -394,13 +474,21 @@ describe("BLOKS-77 property: Document.set indents like terraform fmt", () => {
               : op === "replace"
                 ? [...blocks, `x${depth}`]
                 : [...blocks, `o${depth}`, "x"];
-          const out = setOut(input, path, v);
+          // "split": then insert into the one-line block, which splits it.
+          const out =
+            op === "split"
+              ? editsOut(input, [
+                  [path, v],
+                  [[...blocks, `o${depth}`, "y"], 1],
+                ])
+              : setOut(input, path, v);
           expect(misIndented(out, step)).toEqual([]);
           // Every byte outside the edited argument is the same: an insert
           // goes after `z<d>`, the last line of its body, and a replace
           // keeps all of `x<d> = 1`'s line but the value. In the one-line
-          // block, a value that ends in a heredoc splits the block, so
-          // only the text up to `{` and after the line is kept.
+          // block, a value that ends in a heredoc splits the block, as
+          // does a later insert, so only the text up to `{` and after the
+          // line is kept.
           const pad = step.repeat(depth);
           const line =
             op === "insert"
