@@ -34,8 +34,9 @@ describe("attributes and primitives", () => {
       "a = null\nb = null\nc = null\n",
     );
   });
-  it("quotes non-identifier keys", () => {
-    expect(stringify({ "has space": 1 })).toBe('"has space" = 1\n');
+  it("throws on a root key that is not an identifier (BLOKS-79)", () => {
+    // A body can't hold a quoted name, so `"has space" = 1` would not parse.
+    expect(() => stringify({ "has space": 1 })).toThrow(TypeError);
   });
   it("leaves identifier keys bare (letters, digits, _ , - )", () => {
     expect(stringify({ bucket_prefix: "p", "a-b": 2 })).toBe(
@@ -519,8 +520,8 @@ describe("golden (input → canonical output)", () => {
     ],
     [
       "quoted key",
-      { "has-space key": 1 },
-      '"has-space key" = 1\n',
+      { x: { "has-space key": 1 } },
+      'x = { "has-space key" = 1 }\n',
     ],
   ];
 
