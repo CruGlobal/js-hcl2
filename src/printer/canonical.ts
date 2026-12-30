@@ -40,6 +40,13 @@
  * tuple a comma follows every item, and a heredoc's closing marker must
  * end its line: strings in a tuple are always quoted, and the comma
  * after an Expression that ends in a heredoc goes on the next line.
+ *
+ * A value nested in a multi-line tuple or object literal is indented
+ * one level past the line it starts on, as `terraform fmt` does. The
+ * one-line-or-many test still counts only the attribute's indent, and a
+ * heredoc's closing marker stays at the attribute's indent (fmt leaves
+ * heredoc lines alone), so output that was already fmt clean is
+ * unchanged. An Expression's own lines are never re-indented.
  */
 
 import { lex } from "../lexer/lexer.js";
@@ -76,26 +83,47 @@ export interface ResolvedStringifyOptions {
   readonly trailingNewline: boolean;
   readonly sortKeys: boolean;
   readonly replacer: ((key: string, value: unknown) => unknown) | undefined;
+  /**
+   * How the lines a multi-line value adds are indented. stringify gives
+   * none: a line at nesting level n then gets the indent of a body at
+   * depth n, and levels count from the depth of the body that holds the
+   * attribute.
+   */
+  readonly lines: LineIndent | undefined;
 }
 
-const DEFAULTS: ResolvedStringifyOptions = {
+/**
+ * How Document.set indents the lines a multi-line value adds: a line at
+ * nesting level n gets `base` (the indent of the argument's line), then
+ * the file's own step n times. Levels count from 0. `step` gives the
+ * step, and is called only when a value spans lines, since finding it
+ * can walk the whole file.
+ */
+export interface LineIndent {
+  readonly base: string;
+  readonly step: () => string;
+}
+
+const DEFAULTS = {
   indent: 2,
   trailingNewline: true,
   sortKeys: false,
-  replacer: undefined,
-};
+} as const;
 
 /**
  * Emit a single Value in expression position — no attribute scaffolding,
  * no trailing newline. Used by the Document API to render replacement
- * subtrees for attribute values.
+ * subtrees for attribute values. `lines` gives the indent of the
+ * argument's line and the file's indent step, so a multi-line value's
+ * items go one level past that line and its closing bracket at it.
  */
 export function stringifyExpression(
   value: Value,
   options: StringifyOptions = {},
+  lines?: LineIndent,
 ): string {
-  const opts = resolveOptions(options);
-  return printValueExpression(applyReplacer(value, opts), 0, opts);
+  const opts = resolveOptions(options, lines);
+  return printValueExpression(applyReplacer(value, opts), 0, 0, opts);
 }
 
 /** Canonical stringify. See StringifyOptions for options. */
@@ -241,29 +269,31 @@ function emitAttribute(
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Expression position: value printing
+//
+// Two numbers place a value. `depth` is the depth of the body that holds
+// its attribute. It sets the one-line width test and a heredoc's closing
+// marker, and stays the same all the way down the value. `level` is the
+// nesting level of the line the value starts on: a multi-line tuple or
+// object puts its items at `level + 1` and its closing bracket at
+// `level`, and each item is printed at `level + 1`.
 // ─────────────────────────────────────────────────────────────────────────────
 
 function printValueExpression(
   value: Value,
   depth: number,
+  level: number,
   opts: ResolvedStringifyOptions,
 ): string {
-  if (isExpression(value)) return printExpressionWrapper(value, depth, opts);
+  if (isExpression(value)) return lineExpression(value).text;
   if (value === null) return "null";
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "number") return printNumber(value);
   if (typeof value === "string") return printString(value, depth, opts);
-  if (Array.isArray(value)) return printTuple(value, depth, opts);
-  if (isPlainObject(value)) return printObjectLiteral(value, depth, opts);
+  if (Array.isArray(value)) return printTuple(value, depth, level, opts);
+  if (isPlainObject(value)) {
+    return printObjectLiteral(value, depth, level, opts);
+  }
   return "null";
-}
-
-function printExpressionWrapper(
-  expr: Expression,
-  _depth: number,
-  _opts: ResolvedStringifyOptions,
-): string {
-  return lineExpression(expr).text;
 }
 
 /** Printed text, plus whether it ends with a heredoc's closing marker. */
@@ -279,7 +309,7 @@ function printAttributeValue(
   opts: ResolvedStringifyOptions,
 ): PrintedItem {
   if (isExpression(value)) return lineExpression(value);
-  const text = printValueExpression(value, depth, opts);
+  const text = printValueExpression(value, depth, depth, opts);
   // printString writes either a quoted string or a heredoc.
   return {
     text,
@@ -290,15 +320,15 @@ function printAttributeValue(
 /**
  * An Expression's text for a place where it ends its line (a body
  * attribute, or the whole value given to Document.set): `.source` from
- * its first token on. Re-indenting a multi-line Expression would
- * mutate heredoc body content (heredoc bodies are whitespace-
- * sensitive), so the rest is kept verbatim, same-line comment
- * included, and the round trip holds for any Expression the parser
- * produced. Trivia before the first token is dropped: `parse` never
- * puts any there, but `exprToValue` on a node that starts its own line
- * does (`"\n  # lead\n  var.a"`), and after `y =` it would leave
- * nothing on the attribute's line. See inlineExpression for an
- * Expression inside a tuple or object literal.
+ * its first token on. The rest is kept verbatim, same-line comment
+ * included, and its lines are not re-indented, so `.source` reads back
+ * exactly for any Expression the parser produced (re-indenting could
+ * also change a heredoc body, which is whitespace-sensitive). Trivia
+ * before the first token is dropped: `parse` never puts any there, but
+ * `exprToValue` on a node that starts its own line does
+ * (`"\n  # lead\n  var.a"`), and after `y =` it would leave nothing on
+ * the attribute's line. See inlineExpression for an Expression inside a
+ * tuple or object literal.
  */
 function lineExpression(expr: Expression): PrintedItem {
   const span = scanExpression(expr.source);
@@ -366,10 +396,11 @@ function printNumber(n: number): string {
 function printTuple(
   items: ReadonlyArray<Value>,
   depth: number,
+  level: number,
   opts: ResolvedStringifyOptions,
 ): string {
   if (items.length === 0) return "[]";
-  const parts = items.map((v) => printTupleItem(v, depth, opts));
+  const parts = items.map((v) => printTupleItem(v, depth, level + 1, opts));
   const inline = `[${parts.map((p) => p.text).join(", ")}]`;
   if (
     fitsInline(indent(depth, opts).length + inline.length) &&
@@ -377,8 +408,8 @@ function printTuple(
   ) {
     return inline;
   }
-  const innerIndent = indent(depth + 1, opts);
-  const outerIndent = indent(depth, opts);
+  const innerIndent = lineIndent(level + 1, opts);
+  const outerIndent = lineIndent(level, opts);
   // A heredoc's closing marker must end its line, so the comma after
   // it goes on the next line (`terraform fmt` keeps that shape).
   const body = parts
@@ -393,6 +424,7 @@ function printTuple(
 function printTupleItem(
   value: Value,
   depth: number,
+  level: number,
   opts: ResolvedStringifyOptions,
 ): PrintedItem {
   // A comma follows every item, so a string is always quoted here: a
@@ -402,7 +434,7 @@ function printTupleItem(
   }
   if (isExpression(value)) return inlineExpression(value);
   return {
-    text: printValueExpression(value, depth, opts),
+    text: printValueExpression(value, depth, level, opts),
     endsWithHeredoc: false,
   };
 }
@@ -410,6 +442,7 @@ function printTupleItem(
 function printObjectLiteral(
   obj: Record<string, Value>,
   depth: number,
+  level: number,
   opts: ResolvedStringifyOptions,
 ): string {
   const entries: string[] = [];
@@ -422,7 +455,7 @@ function printObjectLiteral(
     // forces one entry per line, with no commas, so it can stay.
     const valText = isExpression(value)
       ? inlineExpression(value).text
-      : printValueExpression(value, depth, opts);
+      : printValueExpression(value, depth, level + 1, opts);
     entries.push(`${keyText} = ${valText}`);
   }
   if (entries.length === 0) return "{}";
@@ -433,8 +466,8 @@ function printObjectLiteral(
   ) {
     return inline;
   }
-  const innerIndent = indent(depth + 1, opts);
-  const outerIndent = indent(depth, opts);
+  const innerIndent = lineIndent(level + 1, opts);
+  const outerIndent = lineIndent(level, opts);
   const body = entries.map((e) => `${innerIndent}${e}`).join("\n");
   return `{\n${body}\n${outerIndent}}`;
 }
@@ -580,12 +613,16 @@ function formatObjectKey(key: string): string {
 // Helpers
 // ─────────────────────────────────────────────────────────────────────────────
 
-function resolveOptions(options: StringifyOptions): ResolvedStringifyOptions {
+function resolveOptions(
+  options: StringifyOptions,
+  lines?: LineIndent,
+): ResolvedStringifyOptions {
   return {
     indent: options.indent ?? DEFAULTS.indent,
     trailingNewline: options.trailingNewline ?? DEFAULTS.trailingNewline,
     sortKeys: options.sortKeys ?? DEFAULTS.sortKeys,
     replacer: options.replacer,
+    lines,
   };
 }
 
@@ -682,8 +719,19 @@ function hasIdentifierKeys(obj: Record<string, Value>): boolean {
   return Object.keys(obj).every(isValidIdentifier);
 }
 
+/** The indent of a body at `depth`. */
 function indent(depth: number, opts: ResolvedStringifyOptions): string {
   return " ".repeat(depth * opts.indent);
+}
+
+/**
+ * The indent of a line of a multi-line value at nesting `level`. It is
+ * built only for a line that is written, so an indent option that no
+ * line uses (a negative one, say) still gives flat output.
+ */
+function lineIndent(level: number, opts: ResolvedStringifyOptions): string {
+  const lines = opts.lines;
+  return lines ? lines.base + lines.step().repeat(level) : indent(level, opts);
 }
 
 function countOccurrences(s: string, needle: string): number {

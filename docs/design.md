@@ -645,9 +645,9 @@ By construction, `print(parseDocument(s).root) === s`.
 `Document.set(path, value)` implements the following contract:
 
 - If `path` resolves to an existing attribute, replace its value node. The
-  new value is formatted via the canonical printer (see §8) but inherits the
-  old attribute's leading trivia (comments above it) and trailing trivia
-  (same-line comments).
+  new value is formatted via the canonical printer (see §8), indented as
+  below, but inherits the old attribute's leading trivia (comments above
+  it) and trailing trivia (same-line comments).
 - A heredoc's closing marker has to end its line (`<<EOT # c` is not
   valid HCL either: the opener must be followed by a line break). So when
   the new value ends in a heredoc, a comment that followed the old value
@@ -659,22 +659,44 @@ By construction, `print(parseDocument(s).root) === s`.
   old value are dropped, and an attribute that ends a file with no final
   line break gets one. These line breaks follow the same CRLF rule as an
   insert, below.
+- One level of indent, wherever an edit adds one, is the file's own
+  step. For a multi-line value in a block, it is what the argument's
+  line adds to the block's line. Otherwise (a top-level argument, a
+  one-line block, an empty block) it is what the first statement on its
+  own line in a block adds to that block's line, from the first block
+  in the file where that is more. In a file with no such block, it is
+  two spaces, or a tab when the line it is added to is indented with
+  tabs. A line's indent is where the line starts: a block comment that
+  runs over lines and ends just before a statement does not change it.
 - If `path` does not exist, insert a new `AttributeNode` at the end of the
   enclosing body, with indentation matching the body's first existing
-  statement. In an empty block body it is one level past the block's own
-  line: two spaces, or a tab when that line's indent ends in a tab. A
-  newline is inserted before it so it does not fuse with the preceding
-  token. The line breaks around the new argument are CRLF when the
-  file's first line break is, LF otherwise. A multi-line value's own
-  line breaks (a long list or object, a heredoc) are always LF.
+  statement. In an empty block body it is one level past the block's
+  own line. A newline is inserted before it so it does not fuse with
+  the preceding token. The line breaks around the new argument are CRLF
+  when the file's first line break is, LF otherwise. A multi-line
+  value's own line breaks (a long list or object, a heredoc) are always
+  LF.
+- A multi-line list or object, inserted or replacing a value, is
+  indented the way `terraform fmt` does it at any depth: each item one
+  level past the argument's line (in a one-line block, the block's
+  line), and the closing bracket at that line's indent. A heredoc's
+  body is written as given and its closing marker at column 0, at any
+  depth, since `terraform fmt` leaves heredoc lines alone (`stringify`
+  puts the marker at its attribute's indent instead, §8 rule 1). An
+  `Expression`'s own lines are kept as they are (§8.1).
 - A block that opens and closes on one line (`b {}`, `b { a = 1 }`) can
   hold only that one argument, so inserting into it first splits it the
   way `terraform fmt` writes a block: a line break after `{`, the existing
-  argument on its own line, and `}` on its own line at the block's indent.
-  The blanks that padded the braces go; comments stay where they were.
-  Replacing the value of a one-line block's argument leaves it on one
-  line, unless the new value prints as a heredoc: a heredoc's closing
-  marker has to end its line, so the block is split the same way.
+  argument on its own line one level past the block's line, and `}` on
+  its own line at the block's indent. The blanks that padded the braces
+  go; comments stay where they were. When the argument's value spans
+  lines and is all literals (a list or object that `set` wrote, say),
+  its later lines move in one level too. Lines inside a heredoc, a
+  quoted string or a comment stay as they are, and so do all the lines
+  of a value that holds an `Expression` (§8.1). Replacing the value of
+  a one-line block's argument leaves it on one line, unless the new
+  value prints as a heredoc: a heredoc's closing marker has to end its
+  line, so the block is split the same way.
 - `delete(path)` removes the node *and* its leading trivia up to (but not
   including) the preceding newline, so deleting the second attribute of
   three does not leave a blank gap.
@@ -689,7 +711,13 @@ A small, opinionated printer used by both `HCL.stringify` and
 Rules:
 
 1. **Indentation**: `options.indent` spaces per nesting level. Tabs are not
-   emitted.
+   emitted (`Document.set` follows the file's own step instead, §7.2).
+   In a multi-line tuple or object, each item goes one level past the
+   line the tuple or object starts on, and the closing bracket at that
+   line's indent, at every nesting level, the way `terraform fmt`
+   indents. A heredoc's closing marker stays at its attribute's indent
+   (at column 0 for `Document.set`, §7.2), since fmt leaves heredoc
+   lines alone.
 2. **Blocks**: `label1 "label2" {\n  body\n}`. One space between labels; one
    space before `{`. Opening brace at end of header line; closing brace on
    its own line at the parent indent.
@@ -710,7 +738,10 @@ Rules:
    numbers (`NaN`, `Infinity`) are encoded as `null` by default (configurable
    via `replacer`).
 6. **Tuples**: `[a, b, c]` on one line if total width < 80 cols, otherwise
-   one item per line with trailing commas. After an `Expression` that
+   one item per line with trailing commas. The width counted is the
+   attribute's indent plus the one-line text, at every nesting level
+   (and the attribute's indent is 0 for `Document.set`), so nesting does
+   not change which values go on one line. After an `Expression` that
    ends with a heredoc's closing marker, the comma goes on the next line,
    since the marker must end its line (`terraform fmt` keeps this shape).
 7. **Objects**: same wrapping rule as tuples. Keys that are valid HCL
@@ -748,13 +779,18 @@ Rules:
 When an `Expression` object appears in the input to `stringify`, the
 printer emits its `.source` verbatim from its first token on where the
 expression ends its line: an attribute in a body, or the whole value
-given to `Document.set`. It does not re-indent multi-line expressions,
-since heredoc bodies are whitespace-sensitive. This means
-`stringify(parse(x))` preserves every user-written expression exactly,
-along with a same-line comment after an attribute's expression. Trivia
-before the first token is dropped: after `y =` it would leave nothing
-on the attribute's line. `parse` never puts any there, but
-`exprToValue` on an inner node can (§3.1).
+given to `Document.set`. It does not re-indent multi-line expressions:
+heredoc bodies are whitespace-sensitive, and `.source` has to read back
+exactly. This means `stringify(parse(x))` preserves every user-written
+expression exactly, along with a same-line comment after an attribute's
+expression. Trivia before the first token is dropped: after `y =` it
+would leave nothing on the attribute's line. `parse` never puts any
+there, but `exprToValue` on an inner node can (§3.1).
+
+The cost of not re-indenting: when an expression lands at another depth
+than it was written at (a label peel by rule 8, or a value moved with
+`Document.set`), its later lines keep their old indent, which
+`terraform fmt` would change.
 
 Inside a tuple or object literal, more text follows on the line, so the
 printer trims the trivia before the expression's first token and after
