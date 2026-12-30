@@ -17,7 +17,7 @@
  * The milestone bar is ≥1000 generated inputs across the property tests.
  */
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vitest";
 import { isExpression, parse, stringify } from "../src/index.js";
 import type { Value } from "../src/index.js";
@@ -122,8 +122,8 @@ const RUNS_MAIN = 500;
 const RUNS_SMALL = 300;
 
 describe("property: parse ∘ stringify is idempotent on bodies", () => {
-  it(`holds over ${RUNS_MAIN} generated body trees`, () => {
-    fc.assert(
+  it(`holds over ${RUNS_MAIN} generated body trees`, async () => {
+    await fc.assert(
       fc.property(bodyTree, (body) => {
         const text = stringify(body);
         const parsed = parse(text);
@@ -135,8 +135,8 @@ describe("property: parse ∘ stringify is idempotent on bodies", () => {
 });
 
 describe("property: stringify is idempotent on body trees", () => {
-  it(`holds over ${RUNS_SMALL} generated inputs`, () => {
-    fc.assert(
+  it(`holds over ${RUNS_SMALL} generated inputs`, async () => {
+    await fc.assert(
       fc.property(bodyTree, (body) => {
         const once = stringify(body);
         const twice = stringify(parse(once));
@@ -148,8 +148,8 @@ describe("property: stringify is idempotent on body trees", () => {
 });
 
 describe("property: parse handles attribute-only bodies", () => {
-  it(`holds over ${RUNS_SMALL} generated flat records`, () => {
-    fc.assert(
+  it(`holds over ${RUNS_SMALL} generated flat records`, async () => {
+    await fc.assert(
       fc.property(
         fc.dictionary(identKey, primitiveValue, { maxKeys: 10 }),
         (obj) => {
@@ -164,8 +164,8 @@ describe("property: parse handles attribute-only bodies", () => {
 });
 
 describe("property: stringify handles primitive tuples", () => {
-  it(`holds over 200 generated arrays`, () => {
-    fc.assert(
+  it(`holds over 200 generated arrays`, async () => {
+    await fc.assert(
       fc.property(
         fc.dictionary(identKey, primitiveTuple, { maxKeys: 6 }),
         (obj) => {
@@ -281,8 +281,8 @@ const bodyText = fc.letrec((tie) => ({
 })).body;
 
 describe("property: any parsed body round-trips through stringify", () => {
-  it(`holds over ${RUNS_MAIN} generated HCL files`, () => {
-    fc.assert(
+  it(`holds over ${RUNS_MAIN} generated HCL files`, async () => {
+    await fc.assert(
       fc.property(bodyText, (text) => {
         const parsed = parse(`${text}\n`);
         const once = stringify(parsed);
@@ -296,8 +296,8 @@ describe("property: any parsed body round-trips through stringify", () => {
 });
 
 describe("property: block labels that need escapes round-trip", () => {
-  it(`holds over ${RUNS_SMALL} generated label pairs`, () => {
-    fc.assert(
+  it(`holds over ${RUNS_SMALL} generated label pairs`, async () => {
+    await fc.assert(
       fc.property(identKey, escapedLabel, escapedLabel, (type, l1, l2) => {
         const body = { [type]: { [l1]: { [l2]: { k: 1 } } } };
         expect(parse(stringify(body))).toEqual(body);
